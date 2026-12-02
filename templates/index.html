@@ -473,6 +473,10 @@
                   <span>⏳ Pendentes / Em Manutenção</span>
                   <span class="text-[10px] font-bold">PDF</span>
                 </button>
+                <button type="button" onclick="emitirRelatorioDashboard('tempo_manutencao', this)" class="w-full text-left px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-all shadow-sm flex items-center justify-between gap-2">
+                  <span>⏱️ Tempo de Manutenção &amp; Média (Dias)</span>
+                  <span class="text-[10px] opacity-85">PDF</span>
+                </button>
                 <button type="button" onclick="emitirRelatorioDashboard('atrasados', this)" class="w-full text-left px-3 py-2 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-rose-800 dark:text-rose-200 text-xs font-semibold border border-rose-200/80 dark:border-rose-900/70 transition-all flex items-center justify-between gap-2">
                   <span>🚨 Atrasados / SLA Estourado</span>
                   <span class="text-[10px] font-bold">PDF</span>
@@ -2273,6 +2277,7 @@
             <option value="executivo">📊 Executivo do Dashboard (Mês / Ano)</option>
             <option value="mensal">📅 Mensal de Entradas (Mês / Ano)</option>
             <option value="pendentes">⏳ Pendentes / Em Manutenção</option>
+            <option value="tempo_manutencao">⏱️ Tempo de Manutenção &amp; Média (Dias)</option>
             <option value="atrasados">🚨 Atrasados / SLA Estourado</option>
             <option value="entregues">✅ Entregues no Período (Mês / Ano)</option>
             <option value="custos" id="optRelCustos">💰 Financeiro &amp; Custos (Mês / Ano)</option>

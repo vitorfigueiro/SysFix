@@ -1,5 +1,5 @@
 import base64
-from datetime import datetime
+from datetime import date, datetime
 import html
 import io
 from PIL import Image as PILImage
@@ -769,6 +769,273 @@ class PDFReportGenerator:
             ("LEFTPADDING", (0, 0), (-1, -1), 5),
         ]))
         elements.append(tbl)
+        doc.build(elements)
+        buffer.seek(0)
+        return buffer
+
+    @classmethod
+    def relatorio_tempo_manutencao(
+        cls,
+        mes: int | None = None,
+        ano: int | None = None,
+        sla_dias: int = 3,
+        anonimizar: bool = False,
+        tenant_id: str = "default",
+        tenant: dict | None = None,
+    ) -> io.BytesIO:
+        """Gera relatório detalhado de dias em manutenção por equipamento e rastreamento da média de tempo."""
+        hoje = datetime.now().date()
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+
+        def _parse_data(raw_val: Any) -> date | None:
+            texto = str(raw_val or "").strip()
+            if not texto:
+                return None
+            try:
+                iso = SecurityValidator.validar_data(texto[:10])
+                return datetime.strptime(iso, "%Y-%m-%d").date()
+            except Exception:
+                return None
+
+        itens: list[dict[str, Any]] = []
+        for reg in todos:
+            dt_ini = _parse_data(reg.get("data_coleta") or reg.get("data_entrada") or reg.get("criado_em"))
+            if not dt_ini:
+                continue
+            st = str(reg.get("status") or "").strip().lower()
+            dt_ent = _parse_data(reg.get("data_entrega"))
+            entregue = st in {"entregue", "finalizado"} or dt_ent is not None
+            dt_fim = dt_ent if dt_ent else (_parse_data(reg.get("atualizado_em")) if entregue else hoje)
+            if not dt_fim:
+                dt_fim = hoje
+
+            if mes and ano:
+                ref_dt = dt_ent or dt_ini
+                if ref_dt.month != mes or ref_dt.year != ano:
+                    continue
+
+            dias = max(0, (dt_fim - dt_ini).days)
+            origem_txt = str(reg.get("origem") or "-").strip() or "-"
+            tecnico_txt = str(reg.get("tecnico_entrega") or reg.get("tecnico_coleta") or reg.get("tecnico") or "Não informado").strip() or "Não informado"
+            if anonimizar:
+                origem_txt = SecurityValidator.mask_personal_data(origem_txt)
+                tecnico_txt = SecurityValidator.mask_personal_data(tecnico_txt)
+
+            dentro_sla = dias <= sla_dias
+            if entregue:
+                situacao = "Entregue • No SLA" if dentro_sla else f"Entregue • +{dias - sla_dias}d SLA"
+            else:
+                situacao = "Em aberto • No SLA" if dentro_sla else f"Atrasado • +{dias - sla_dias}d"
+
+            itens.append({
+                "id": reg.get("id") or "-",
+                "equipamento": str(reg.get("equipamento") or "-").strip() or "-",
+                "origem": origem_txt,
+                "tecnico": tecnico_txt,
+                "dt_ini": dt_ini,
+                "dt_ent": dt_ent,
+                "entregue": entregue,
+                "dias": dias,
+                "dentro_sla": dentro_sla,
+                "situacao": situacao,
+                "mes_key": dt_ini.strftime("%Y-%m"),
+                "mes_label": dt_ini.strftime("%m/%Y"),
+            })
+
+        itens.sort(key=lambda x: (x["dias"], x["dt_ini"]), reverse=True)
+
+        total = len(itens)
+        dias_todos = [x["dias"] for x in itens]
+        dias_entregues = [x["dias"] for x in itens if x["entregue"]]
+        dias_abertos = [x["dias"] for x in itens if not x["entregue"]]
+
+        def _media(vals: list[int]) -> float:
+            return round(sum(vals) / len(vals), 1) if vals else 0.0
+
+        def _mediana(vals: list[int]) -> float:
+            if not vals:
+                return 0.0
+            s = sorted(vals)
+            n = len(s)
+            mid = n // 2
+            return float(s[mid]) if n % 2 == 1 else round((s[mid - 1] + s[mid]) / 2.0, 1)
+
+        media_geral = _media(dias_todos)
+        media_entregues = _media(dias_entregues)
+        media_abertos = _media(dias_abertos)
+        mediana_dias = _mediana(dias_todos)
+        menor_dias = min(dias_todos) if dias_todos else 0
+        maior_dias = max(dias_todos) if dias_todos else 0
+        qtd_no_sla = sum(1 for x in itens if x["dentro_sla"])
+        taxa_sla = round((qtd_no_sla / max(1, total)) * 100, 1) if total else 0.0
+
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
+        styles = getSampleStyleSheet()
+        cor_hex = cls._cor_tema_hex(tenant)
+        cor_clara = colors.HexColor("#F5F3FF")
+        cor_borda = colors.HexColor("#DDD6FE")
+
+        sec_st = ParagraphStyle("TmSec", parent=styles["Normal"], fontSize=8, leading=10.5, fontName="Helvetica-Bold", textColor=colors.whitesmoke)
+        cell_st = ParagraphStyle("TmCell", parent=styles["Normal"], fontSize=7.6, leading=10, textColor=colors.HexColor("#0F172A"))
+        bold_st = ParagraphStyle("TmBold", parent=styles["Normal"], fontSize=7.8, leading=10, fontName="Helvetica-Bold", textColor=colors.HexColor("#0F172A"))
+
+        periodo_lbl = f"Período: {mes:02d}/{ano}" if (mes and ano) else "Histórico Completo"
+        elements = cls._construir_cabecalho_timbrado(
+            tenant,
+            titulo_doc="RELATÓRIO DE TEMPO DE MANUTENÇÃO & MÉDIA (SLA)",
+            subtitulo_doc=f"{periodo_lbl} • Meta SLA: {sla_dias} dia(s) • {total} equipamento(s) • Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            cor_hex=cor_hex,
+        )
+
+        # 1. Resumo Estatístico
+        kpi_rows = [
+            [Paragraph("1. INDICADORES DE TEMPO DE MANUTENÇÃO", sec_st), "", "", ""],
+            [
+                cls._safe_paragraph(f"<b>Média Geral:</b> {media_geral:.1f} dia(s)", cell_st),
+                cls._safe_paragraph(f"<b>Média Entregues ({len(dias_entregues)}):</b> {media_entregues:.1f} dia(s)", cell_st),
+                cls._safe_paragraph(f"<b>Média Em Aberto ({len(dias_abertos)}):</b> {media_abertos:.1f} dia(s)", cell_st),
+                cls._safe_paragraph(f"<b>Mediana:</b> {mediana_dias:.1f} dia(s)", cell_st),
+            ],
+            [
+                cls._safe_paragraph(f"<b>Menor Tempo:</b> {menor_dias} dia(s)", cell_st),
+                cls._safe_paragraph(f"<b>Maior Tempo:</b> {maior_dias} dia(s)", cell_st),
+                cls._safe_paragraph(f"<b>Dentro do SLA (&lt;= {sla_dias}d):</b> {qtd_no_sla}/{total}", cell_st),
+                cls._safe_paragraph(f"<b>Taxa SLA:</b> {taxa_sla:.1f}%", bold_st),
+            ],
+        ]
+        tbl_kpi = Table(kpi_rows, colWidths=[134, 140, 140, 121])
+        tbl_kpi.setStyle(TableStyle([
+            ("SPAN", (0, 0), (3, 0)),
+            ("BACKGROUND", (0, 0), (3, 0), colors.HexColor(cor_hex)),
+            ("BACKGROUND", (0, 1), (3, 1), cor_clara),
+            ("BACKGROUND", (0, 2), (3, 2), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        elements.extend([tbl_kpi, Spacer(1, 10)])
+
+        # 2. Evolução da Média por Mês
+        por_mes: dict[str, dict[str, Any]] = {}
+        for x in itens:
+            m = por_mes.setdefault(x["mes_key"], {"label": x["mes_label"], "dias": [], "entregues": [], "no_sla": 0})
+            m["dias"].append(x["dias"])
+            if x["entregue"]:
+                m["entregues"].append(x["dias"])
+            if x["dentro_sla"]:
+                m["no_sla"] += 1
+
+        if por_mes:
+            m_rows = [[
+                Paragraph("2. EVOLUÇÃO DA MÉDIA POR MÊS", sec_st),
+                Paragraph("QTD. OS", sec_st),
+                Paragraph("MÉDIA GERAL", sec_st),
+                Paragraph("MÉDIA ENTREGUES", sec_st),
+                Paragraph("MAIOR TEMPO", sec_st),
+                Paragraph("NO SLA", sec_st),
+            ]]
+            for mk in sorted(por_mes.keys(), reverse=True)[:12]:
+                m = por_mes[mk]
+                qtd_m = len(m["dias"])
+                pct_m = round((m["no_sla"] / max(1, qtd_m)) * 100, 1)
+                m_rows.append([
+                    cls._safe_paragraph(m["label"], bold_st),
+                    cls._safe_paragraph(str(qtd_m), cell_st),
+                    cls._safe_paragraph(f"{_media(m['dias']):.1f} dia(s)", bold_st),
+                    cls._safe_paragraph(f"{_media(m['entregues']):.1f} dia(s)" if m["entregues"] else "-", cell_st),
+                    cls._safe_paragraph(f"{max(m['dias'])} dia(s)", cell_st),
+                    cls._safe_paragraph(f"{pct_m:.1f}%", cell_st),
+                ])
+            tbl_m = Table(m_rows, colWidths=[145, 60, 85, 95, 80, 70], repeatRows=1)
+            tbl_m.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+                ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            elements.extend([tbl_m, Spacer(1, 10)])
+
+        # 3. Média de Tempo por Técnico
+        por_tec: dict[str, dict[str, Any]] = {}
+        for x in itens:
+            t = por_tec.setdefault(x["tecnico"], {"dias": [], "entregues": [], "no_sla": 0})
+            t["dias"].append(x["dias"])
+            if x["entregue"]:
+                t["entregues"].append(x["dias"])
+            if x["dentro_sla"]:
+                t["no_sla"] += 1
+
+        if por_tec:
+            t_rows = [[
+                Paragraph("3. MÉDIA DE TEMPO POR TÉCNICO", sec_st),
+                Paragraph("QTD. OS", sec_st),
+                Paragraph("MÉDIA GERAL", sec_st),
+                Paragraph("MÉDIA ENTREGUES", sec_st),
+                Paragraph("MAIOR TEMPO", sec_st),
+                Paragraph("NO SLA", sec_st),
+            ]]
+            for nome_t, td in sorted(por_tec.items(), key=lambda kv: _media(kv[1]["dias"]), reverse=True)[:12]:
+                qtd_t = len(td["dias"])
+                pct_t = round((td["no_sla"] / max(1, qtd_t)) * 100, 1)
+                t_rows.append([
+                    cls._safe_paragraph(nome_t, cell_st),
+                    cls._safe_paragraph(str(qtd_t), cell_st),
+                    cls._safe_paragraph(f"{_media(td['dias']):.1f} dia(s)", bold_st),
+                    cls._safe_paragraph(f"{_media(td['entregues']):.1f} dia(s)" if td["entregues"] else "-", cell_st),
+                    cls._safe_paragraph(f"{max(td['dias'])} dia(s)", cell_st),
+                    cls._safe_paragraph(f"{pct_t:.1f}%", cell_st),
+                ])
+            tbl_t = Table(t_rows, colWidths=[165, 55, 80, 90, 80, 65], repeatRows=1)
+            tbl_t.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+                ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ]))
+            elements.extend([tbl_t, Spacer(1, 10)])
+
+        # 4. Detalhamento por Equipamento (Dias em Manutenção)
+        d_rows = [[
+            Paragraph("#OS", sec_st),
+            Paragraph("EQUIPAMENTO", sec_st),
+            Paragraph("ORIGEM / CLIENTE", sec_st),
+            Paragraph("TÉCNICO", sec_st),
+            Paragraph("ENTRADA", sec_st),
+            Paragraph("SAÍDA", sec_st),
+            Paragraph("DIAS", sec_st),
+            Paragraph("SITUAÇÃO / SLA", sec_st),
+        ]]
+        if not itens:
+            d_rows.append([cls._safe_paragraph("Nenhum registro com data válida encontrado para o período.", cell_st)] + [""] * 7)
+        for x in itens:
+            dias_txt = "0d (mesmo dia)" if x["dias"] == 0 else f"{x['dias']} dia(s)"
+            d_rows.append([
+                cls._safe_paragraph(f"#{x['id']}", bold_st),
+                cls._safe_paragraph(x["equipamento"], cell_st),
+                cls._safe_paragraph(x["origem"], cell_st),
+                cls._safe_paragraph(x["tecnico"], cell_st),
+                cls._safe_paragraph(x["dt_ini"].strftime("%d/%m/%Y"), cell_st),
+                cls._safe_paragraph(x["dt_ent"].strftime("%d/%m/%Y") if x["dt_ent"] else "Em aberto", cell_st),
+                cls._safe_paragraph(dias_txt, bold_st),
+                cls._safe_paragraph(x["situacao"], cell_st),
+            ])
+        tbl_d = Table(d_rows, colWidths=[32, 108, 86, 68, 52, 52, 54, 83], repeatRows=1)
+        tbl_d.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+            ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+            ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        elements.append(tbl_d)
         doc.build(elements)
         buffer.seek(0)
         return buffer

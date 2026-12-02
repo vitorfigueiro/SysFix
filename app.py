@@ -1689,6 +1689,20 @@ def gerar_relatorio_pdf(
                 ocultar_custos=ocultar_custos,
             )
             filename = "Relatorio_SysFix_Estoque.pdf"
+        elif tipo_normalizado == "tempo_manutencao":
+            pdf_buffer = PDFReportGenerator.relatorio_tempo_manutencao(
+                mes=mes,
+                ano=ano,
+                sla_dias=int(current_user["tenant"].get("sla_dias") or 3),
+                anonimizar=anonimizar,
+                tenant_id=tenant_id,
+                tenant=current_user["tenant"],
+            )
+            filename = (
+                f"Relatorio_Tempo_Manutencao_{mes:02d}_{ano}.pdf"
+                if (mes and ano)
+                else "Relatorio_Tempo_Manutencao_Media.pdf"
+            )
         elif tipo_normalizado == "geral":
             pdf_buffer = PDFReportGenerator.relatorio_geral(
                 anonimizar=anonimizar,

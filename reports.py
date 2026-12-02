@@ -335,6 +335,444 @@ class PDFReportGenerator:
             ocultar_custos=ocultar_custos,
         )
 
+    @classmethod
+    def relatorio_atrasados(
+        cls,
+        sla_dias: int = 3,
+        anonimizar: bool = False,
+        tenant_id: str = "default",
+        nome_empresa: str = "SysFix",
+        ocultar_custos: bool = False,
+    ) -> io.BytesIO:
+        hoje = datetime.now().date()
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+        atrasados = []
+        for reg in todos:
+            st = str(reg.get("status") or "").strip().lower()
+            entregue = st in {"entregue", "finalizado"} or bool(str(reg.get("data_entrega") or "").strip())
+            if entregue:
+                continue
+            try:
+                iso = SecurityValidator.validar_data(reg.get("data_coleta"))
+                dt = datetime.strptime(iso, "%Y-%m-%d").date()
+                dias = max(0, (hoje - dt).days)
+            except Exception:
+                dias = 0
+            if dias > sla_dias:
+                atrasados.append((dias, reg))
+        atrasados.sort(key=lambda x: x[0], reverse=True)
+        dados = [r for _, r in atrasados]
+        prefixo = f"{nome_empresa} — " if nome_empresa else ""
+        titulo = f"{prefixo}Relatório de Equipamentos Atrasados (SLA > {sla_dias} dias)"
+        return cls._gerar_pdf_buffer(
+            titulo, dados, anonimizar=anonimizar, ocultar_custos=ocultar_custos
+        )
+
+    @classmethod
+    def relatorio_entregues(
+        cls,
+        mes: int | None = None,
+        ano: int | None = None,
+        anonimizar: bool = False,
+        tenant_id: str = "default",
+        nome_empresa: str = "SysFix",
+        ocultar_custos: bool = False,
+    ) -> io.BytesIO:
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+        entregues = []
+        for reg in todos:
+            st = str(reg.get("status") or "").strip().lower()
+            dt_ent = str(reg.get("data_entrega") or "").strip()
+            if st not in {"entregue", "finalizado"} and not dt_ent:
+                continue
+            if mes and ano and dt_ent:
+                try:
+                    iso = SecurityValidator.validar_data(dt_ent)
+                    dt_obj = datetime.strptime(iso, "%Y-%m-%d")
+                    if dt_obj.month != mes or dt_obj.year != ano:
+                        continue
+                except Exception:
+                    pass
+            entregues.append(reg)
+        prefixo = f"{nome_empresa} — " if nome_empresa else ""
+        periodo = f" ({mes:02d}/{ano})" if (mes and ano) else ""
+        titulo = f"{prefixo}Relatório de Equipamentos Entregues / Finalizados{periodo}"
+        return cls._gerar_pdf_buffer(
+            titulo, entregues, anonimizar=anonimizar, ocultar_custos=ocultar_custos
+        )
+
+    @classmethod
+    def relatorio_financeiro_custos(
+        cls,
+        mes: int | None = None,
+        ano: int | None = None,
+        anonimizar: bool = False,
+        tenant_id: str = "default",
+        nome_empresa: str = "SysFix",
+    ) -> io.BytesIO:
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+        com_custo = []
+        for reg in todos:
+            sc = str(reg.get("status_custo") or "").strip()
+            val = float(reg.get("valor_custo") or reg.get("valor") or 0.0)
+            if sc != "Com Custo" and val <= 0:
+                continue
+            if mes and ano:
+                ref_dt = str(reg.get("data_entrega") or reg.get("data_coleta") or "").strip()
+                if ref_dt:
+                    try:
+                        iso = SecurityValidator.validar_data(ref_dt)
+                        dt_obj = datetime.strptime(iso, "%Y-%m-%d")
+                        if dt_obj.month != mes or dt_obj.year != ano:
+                            continue
+                    except Exception:
+                        pass
+            com_custo.append(reg)
+        prefixo = f"{nome_empresa} — " if nome_empresa else ""
+        periodo = f" ({mes:02d}/{ano})" if (mes and ano) else ""
+        titulo = f"{prefixo}Relatório Financeiro & Custos de Manutenção{periodo}"
+        return cls._gerar_pdf_buffer(
+            titulo, com_custo, anonimizar=anonimizar, ocultar_custos=False
+        )
+
+    @classmethod
+    def relatorio_executivo_dashboard(
+        cls,
+        resumo: dict,
+        mes: int,
+        ano: int,
+        tenant: dict | None = None,
+        ocultar_custos: bool = False,
+    ) -> io.BytesIO:
+        """Gera Relatório Executivo Completo do Dashboard (KPIs, SLA, Evolução, Localizações, Técnicos, Origens e Atrasos)."""
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(
+            buffer, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=32, bottomMargin=32
+        )
+        styles = getSampleStyleSheet()
+        cor_hex = cls._cor_tema_hex(tenant)
+        cor_clara = colors.HexColor("#F5F3FF")
+        cor_borda = colors.HexColor("#DDD6FE")
+
+        sec_st = ParagraphStyle("ExecSec", parent=styles["Normal"], fontSize=8.5, leading=11, fontName="Helvetica-Bold", textColor=colors.whitesmoke)
+        cell_st = ParagraphStyle("ExecCell", parent=styles["Normal"], fontSize=8.2, leading=11, textColor=colors.HexColor("#0F172A"))
+        bold_st = ParagraphStyle("ExecBold", parent=cell_st, fontName="Helvetica-Bold")
+
+        kpis = resumo.get("kpis") or {}
+        elements = cls._construir_cabecalho_timbrado(
+            tenant,
+            titulo_doc="RELATÓRIO EXECUTIVO DO DASHBOARD OPERACIONAL",
+            subtitulo_doc=f"Competência: {mes:02d}/{ano} • Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            cor_hex=cor_hex,
+        )
+
+        # 1. KPIs Consolidados
+        kpi_rows = [
+            [Paragraph("1. INDICADORES PRINCIPAIS (KPIs)", sec_st), "", "", ""],
+            [Paragraph("Pendentes", bold_st), cls._safe_paragraph(str(kpis.get("pendentes", 0)), cell_st), Paragraph("Atrasados (SLA)", bold_st), cls._safe_paragraph(f"{kpis.get('atrasados', 0)} (SLA > {kpis.get('sla_dias', 3)}d)", cell_st)],
+            [Paragraph("Entregues", bold_st), cls._safe_paragraph(f"{kpis.get('entregues', 0)} de {kpis.get('total_geral', 0)}", cell_st), Paragraph("Taxa de Resolução", bold_st), cls._safe_paragraph(f"{kpis.get('taxa_resolucao', 0)}%", cell_st)],
+            [Paragraph("Tempo Médio", bold_st), cls._safe_paragraph(f"{kpis.get('tempo_medio_dias', 0)} dia(s)", cell_st), Paragraph("Entradas no Mês", bold_st), cls._safe_paragraph(str(kpis.get("entradas_mes", 0)), cell_st)],
+        ]
+        if not ocultar_custos:
+            kpi_rows.append([
+                Paragraph("Custo no Mês", bold_st),
+                cls._safe_paragraph(cls._format_moeda(kpis.get("custo_mes", 0)), cell_st),
+                Paragraph("Custo Acumulado", bold_st),
+                cls._safe_paragraph(cls._format_moeda(kpis.get("custo_geral", 0)), cell_st),
+            ])
+        t_kpi = Table(kpi_rows, colWidths=[125, 136, 125, 137])
+        t_kpi.setStyle(TableStyle([
+            ("SPAN", (0, 0), (-1, 0)),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+            ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        elements.extend([t_kpi, Spacer(1, 10)])
+
+        # 2. Evolução dos Últimos 6 Meses
+        evol = resumo.get("evolucao_mensal") or []
+        if evol:
+            ev_rows = [[Paragraph("2. EVOLUÇÃO MENSAL", sec_st), Paragraph("ENTRADAS", sec_st), Paragraph("ENTREGAS", sec_st)]]
+            for item in evol:
+                ev_rows.append([
+                    cls._safe_paragraph(item.get("label") or item.get("mes"), cell_st),
+                    cls._safe_paragraph(str(item.get("entradas", 0)), cell_st),
+                    cls._safe_paragraph(str(item.get("entregas", 0)), cell_st),
+                ])
+            t_ev = Table(ev_rows, colWidths=[263, 130, 130])
+            t_ev.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+                ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            elements.extend([t_ev, Spacer(1, 10)])
+
+        # 3. Ranking de Técnicos & Principais Origens
+        tecs = resumo.get("ranking_tecnicos") or []
+        if tecs:
+            t_rows = [[Paragraph("3. RANKING DE TÉCNICOS", sec_st), Paragraph("ATENDIMENTOS", sec_st)]]
+            for item in tecs[:12]:
+                t_rows.append([cls._safe_paragraph(item.get("nome"), cell_st), cls._safe_paragraph(str(item.get("total", 0)), cell_st)])
+            tbl_t = Table(t_rows, colWidths=[393, 130])
+            tbl_t.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+                ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            elements.extend([tbl_t, Spacer(1, 10)])
+
+        origs = resumo.get("top_origens") or []
+        if origs:
+            o_rows = [[Paragraph("4. PRINCIPAIS ORIGENS / SETORES", sec_st), Paragraph("VOLUME", sec_st)]]
+            for item in origs[:12]:
+                o_rows.append([cls._safe_paragraph(item.get("nome"), cell_st), cls._safe_paragraph(str(item.get("total", 0)), cell_st)])
+            tbl_o = Table(o_rows, colWidths=[393, 130])
+            tbl_o.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, cor_clara]),
+                ("GRID", (0, 0), (-1, -1), 0.5, cor_borda),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            elements.extend([tbl_o, Spacer(1, 10)])
+
+        alertas = resumo.get("alertas_atraso") or []
+        if alertas:
+            a_rows = [[Paragraph("5. ALERTAS DE ATRASO (SLA)", sec_st), Paragraph("ORIGEM", sec_st), Paragraph("DIAS", sec_st)]]
+            for item in alertas[:20]:
+                a_rows.append([
+                    cls._safe_paragraph(f"#{item.get('id')} — {item.get('equipamento')}", cell_st),
+                    cls._safe_paragraph(item.get("origem") or "-", cell_st),
+                    cls._safe_paragraph(f"{item.get('dias_pendente', 0)}d", bold_st),
+                ])
+            tbl_a = Table(a_rows, colWidths=[273, 170, 80])
+            tbl_a.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#BE123C")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFF1F2")]),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#FECDD3")),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            elements.append(tbl_a)
+
+        doc.build(elements)
+        buffer.seek(0)
+        return buffer
+
+    @classmethod
+    def relatorio_por_agrupamento(
+        cls,
+        modo: str,
+        tenant_id: str = "default",
+        tenant: dict | None = None,
+        ocultar_custos: bool = False,
+    ) -> io.BytesIO:
+        """Gera relatório consolidado por Técnico ('tecnicos') ou por Origem/Cliente ('origens')."""
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+        grupos: dict[str, dict[str, Any]] = {}
+        for r in todos:
+            if modo == "tecnicos":
+                chave = str(r.get("tecnico_entrega") or r.get("tecnico_coleta") or r.get("tecnico") or "Não informado").strip() or "Não informado"
+            else:
+                chave = str(r.get("origem") or "Não informado").strip() or "Não informado"
+            g = grupos.setdefault(chave, {"nome": chave, "total": 0, "entregues": 0, "pendentes": 0, "custo": 0.0})
+            g["total"] += 1
+            st = str(r.get("status") or "").strip().lower()
+            if st in {"entregue", "finalizado"} or bool(str(r.get("data_entrega") or "").strip()):
+                g["entregues"] += 1
+            else:
+                g["pendentes"] += 1
+            g["custo"] += float(r.get("valor_custo") or r.get("valor") or 0.0)
+
+        ordenados = sorted(grupos.values(), key=lambda x: x["total"], reverse=True)
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=32, bottomMargin=32)
+        styles = getSampleStyleSheet()
+        cor_hex = cls._cor_tema_hex(tenant)
+        sec_st = ParagraphStyle("GrpSec", parent=styles["Normal"], fontSize=8.5, leading=11, fontName="Helvetica-Bold", textColor=colors.whitesmoke)
+        cell_st = ParagraphStyle("GrpCell", parent=styles["Normal"], fontSize=8.2, leading=11, textColor=colors.HexColor("#0F172A"))
+
+        titulo = "RELATÓRIO DE PRODUTIVIDADE POR TÉCNICO" if modo == "tecnicos" else "RELATÓRIO DE ATENDIMENTOS POR ORIGEM / CLIENTE"
+        elements = cls._construir_cabecalho_timbrado(
+            tenant,
+            titulo_doc=titulo,
+            subtitulo_doc=f"{len(ordenados)} grupo(s) • {len(todos)} atendimento(s) • Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            cor_hex=cor_hex,
+        )
+
+        cab = [
+            Paragraph("TÉCNICO" if modo == "tecnicos" else "ORIGEM / CLIENTE", sec_st),
+            Paragraph("TOTAL", sec_st),
+            Paragraph("ENTREGUES", sec_st),
+            Paragraph("PENDENTES", sec_st),
+            Paragraph("TAXA", sec_st),
+        ]
+        widths = [233, 60, 75, 75, 80] if ocultar_custos else [183, 55, 65, 65, 65, 90]
+        if not ocultar_custos:
+            cab.append(Paragraph("CUSTO TOTAL", sec_st))
+
+        rows = [cab]
+        for g in ordenados:
+            taxa = round((g["entregues"] / max(1, g["total"])) * 100, 1)
+            linha = [
+                cls._safe_paragraph(g["nome"], cell_st),
+                cls._safe_paragraph(str(g["total"]), cell_st),
+                cls._safe_paragraph(str(g["entregues"]), cell_st),
+                cls._safe_paragraph(str(g["pendentes"]), cell_st),
+                cls._safe_paragraph(f"{taxa}%", cell_st),
+            ]
+            if not ocultar_custos:
+                linha.append(cls._safe_paragraph(cls._format_moeda(g["custo"]), cell_st))
+            rows.append(linha)
+
+        tbl = Table(rows, colWidths=widths, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F3FF")]),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#DDD6FE")),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        elements.append(tbl)
+        doc.build(elements)
+        buffer.seek(0)
+        return buffer
+
+    @classmethod
+    def relatorio_laudos_emitidos(
+        cls,
+        tenant_id: str = "default",
+        tenant: dict | None = None,
+    ) -> io.BytesIO:
+        """Gera relatório consolidado de todos os Laudos / Pareceres Técnicos emitidos."""
+        todos = ColetaModel.buscar_todos(tenant_id=tenant_id)
+        lista_laudos = []
+        for reg in todos:
+            for ld in reg.get("laudos") or []:
+                lista_laudos.append({
+                    "numero": ld.get("numero") or "-",
+                    "data": cls._format_date_br(ld.get("data_laudo") or ld.get("emitido_em")),
+                    "equipamento": ld.get("equipamento_laudo") or reg.get("equipamento") or "-",
+                    "cliente": ld.get("cliente_para") or reg.get("origem") or "-",
+                    "conclusao": ld.get("conclusao") or "-",
+                    "tecnico": ld.get("tecnico_responsavel") or "-",
+                })
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=32, bottomMargin=32)
+        styles = getSampleStyleSheet()
+        cor_hex = cls._cor_tema_hex(tenant)
+        sec_st = ParagraphStyle("LdRepSec", parent=styles["Normal"], fontSize=8, leading=10.5, fontName="Helvetica-Bold", textColor=colors.whitesmoke)
+        cell_st = ParagraphStyle("LdRepCell", parent=styles["Normal"], fontSize=7.8, leading=10.5, textColor=colors.HexColor("#0F172A"))
+
+        elements = cls._construir_cabecalho_timbrado(
+            tenant,
+            titulo_doc="RELATÓRIO DE LAUDOS & PARECERES TÉCNICOS EMITIDOS",
+            subtitulo_doc=f"Total: {len(lista_laudos)} laudo(s) • Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            cor_hex=cor_hex,
+        )
+        rows = [[
+            Paragraph("NÚMERO", sec_st),
+            Paragraph("DATA", sec_st),
+            Paragraph("CLIENTE", sec_st),
+            Paragraph("EQUIPAMENTO", sec_st),
+            Paragraph("CONCLUSÃO", sec_st),
+            Paragraph("TÉCNICO", sec_st),
+        ]]
+        if not lista_laudos:
+            rows.append([cls._safe_paragraph("Nenhum laudo emitido até o momento.", cell_st), "", "", "", "", ""])
+        for ld in lista_laudos:
+            rows.append([
+                cls._safe_paragraph(ld["numero"], cell_st),
+                cls._safe_paragraph(ld["data"], cell_st),
+                cls._safe_paragraph(ld["cliente"], cell_st),
+                cls._safe_paragraph(ld["equipamento"], cell_st),
+                cls._safe_paragraph(ld["conclusao"], cell_st),
+                cls._safe_paragraph(ld["tecnico"], cell_st),
+            ])
+        tbl = Table(rows, colWidths=[68, 56, 102, 115, 98, 84], repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F3FF")]),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#DDD6FE")),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(tbl)
+        doc.build(elements)
+        buffer.seek(0)
+        return buffer
+
+    @classmethod
+    def relatorio_estoque_almoxarifado(
+        cls,
+        itens_estoque: list[dict],
+        tenant: dict | None = None,
+        ocultar_custos: bool = False,
+    ) -> io.BytesIO:
+        """Gera relatório completo de Estoque & Almoxarifado com alertas de estoque mínimo."""
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=32, bottomMargin=32)
+        styles = getSampleStyleSheet()
+        cor_hex = cls._cor_tema_hex(tenant)
+        sec_st = ParagraphStyle("EstSec", parent=styles["Normal"], fontSize=8, leading=10.5, fontName="Helvetica-Bold", textColor=colors.whitesmoke)
+        cell_st = ParagraphStyle("EstCell", parent=styles["Normal"], fontSize=7.8, leading=10.5, textColor=colors.HexColor("#0F172A"))
+
+        baixos = sum(1 for i in itens_estoque if int(i.get("quantidade") or 0) <= int(i.get("estoque_minimo") or 0))
+        elements = cls._construir_cabecalho_timbrado(
+            tenant,
+            titulo_doc="RELATÓRIO DE ESTOQUE & ALMOXARIFADO",
+            subtitulo_doc=f"Total de itens: {len(itens_estoque)} • Alertas de estoque baixo: {baixos} • Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+            cor_hex=cor_hex,
+        )
+        cab = [Paragraph("SKU", sec_st), Paragraph("ITEM / PEÇA", sec_st), Paragraph("CATEGORIA", sec_st), Paragraph("QTD", sec_st), Paragraph("MÍN.", sec_st), Paragraph("STATUS", sec_st)]
+        widths = [65, 178, 100, 45, 45, 90] if ocultar_custos else [58, 148, 82, 40, 40, 75, 80]
+        if not ocultar_custos:
+            cab.append(Paragraph("VALOR UNIT.", sec_st))
+        rows = [cab]
+        if not itens_estoque:
+            rows.append([cls._safe_paragraph("Nenhum item cadastrado no estoque.", cell_st)] + [""] * (len(cab) - 1))
+        for item in itens_estoque:
+            qtd = int(item.get("quantidade") or 0)
+            mini = int(item.get("estoque_minimo") or 0)
+            st_txt = "Repor (Baixo)" if qtd <= mini else "Normal"
+            linha = [
+                cls._safe_paragraph(item.get("sku") or "-", cell_st),
+                cls._safe_paragraph(item.get("nome") or "-", cell_st),
+                cls._safe_paragraph(item.get("categoria") or "Peça", cell_st),
+                cls._safe_paragraph(str(qtd), cell_st),
+                cls._safe_paragraph(str(mini), cell_st),
+                cls._safe_paragraph(st_txt, cell_st),
+            ]
+            if not ocultar_custos:
+                linha.append(cls._safe_paragraph(cls._format_moeda(item.get("custo_unitario") or 0), cell_st))
+            rows.append(linha)
+        tbl = Table(rows, colWidths=widths, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(cor_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F3FF")]),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#DDD6FE")),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        elements.append(tbl)
+        doc.build(elements)
+        buffer.seek(0)
+        return buffer
+
     @staticmethod
     def _format_date_br(raw_val: str | None) -> str:
         texto = str(raw_val or "").strip()

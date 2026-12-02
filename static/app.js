@@ -599,6 +599,22 @@ function aplicarPermissoesNaUI() {
   setHidden('dashCardRankingTecnicos', !podeDashExec);
   setHidden('miniDashEntradas', !podeDashboard);
 
+  // Central de Relatórios do Dashboard
+  const temAlgumRelatorioSetor = podeAutomacao || podeCyber || podeBackup;
+  setHidden('dashCentralRelatorios', !(podePdf || temAlgumRelatorioSetor));
+  setHidden('dashGrupoRelOperacional', !podePdf);
+  setHidden('dashGrupoRelGestao', !podePdf);
+  setHidden('dashGrupoRelSetores', !temAlgumRelatorioSetor);
+  setHidden('dashBtnRelCustos', !podeCustos);
+  setHidden('optRelCustos', !podeCustos);
+  setHidden('dashBtnRelTecnicos', !podeDashExec);
+  setHidden('dashBtnRelLaudos', !podeLaudos);
+  setHidden('dashBtnRelEstoque', !podeEstoque);
+  setHidden('dashBtnRelAutomacao', !podeAutomacao);
+  setHidden('dashBtnRelCyber', !podeCyber);
+  setHidden('dashBtnRelCsv', !podeBackup);
+  setHidden('dashBtnRelJson', !podeBackup);
+
   setHidden('btnEditarEntradaFicha', !podeEditar);
   setHidden('btnAdicionarItemEntrada', modoEdicaoEntrada || !podeEntrar);
   setHidden('btnSalvarEntrada', modoEdicaoEntrada || !podeEntrar);
@@ -2042,9 +2058,11 @@ function fecharModalRelatorio() {
   document.getElementById('modalRelatorio').classList.add('hidden');
 }
 
+const TIPOS_RELATORIO_COM_PERIODO = new Set(['executivo', 'mensal', 'entregues', 'custos']);
+
 function alternarCamposRelatorio() {
   const tipo = document.getElementById('rel_tipo').value;
-  document.getElementById('grupoPeriodoRelatorio').classList.toggle('hidden', tipo !== 'mensal');
+  document.getElementById('grupoPeriodoRelatorio').classList.toggle('hidden', !TIPOS_RELATORIO_COM_PERIODO.has(tipo));
 }
 
 async function baixarRelatorioPDF() {
@@ -2054,7 +2072,7 @@ async function baixarRelatorioPDF() {
   const anonimizar = document.getElementById('rel_anonimizar').checked ? 'true' : 'false';
 
   let url = `/relatorio/pdf?tipo=${encodeURIComponent(tipo)}&anonimizar=${anonimizar}`;
-  if (tipo === 'mensal') {
+  if (TIPOS_RELATORIO_COM_PERIODO.has(tipo)) {
     if (!Number.isInteger(ano) || ano < 2000 || ano > 2100) {
       mostrarToast('Informe um ano válido entre 2000 e 2100.', 'erro');
       return;
@@ -2080,6 +2098,49 @@ async function baixarRelatorioPDF() {
     mostrarToast('Falha ao baixar o relatório PDF.', 'erro');
   } finally {
     btn.disabled = false;
+  }
+}
+
+async function emitirRelatorioDashboard(tipo, btnEl) {
+  const mesEl = document.getElementById('dash_mes');
+  const anoEl = document.getElementById('dash_ano');
+  const anonEl = document.getElementById('dash_rel_anon');
+  const agora = new Date();
+  const mes = mesEl && mesEl.value ? mesEl.value : String(agora.getMonth() + 1);
+  const ano = anoEl && anoEl.value ? Number.parseInt(anoEl.value, 10) : agora.getFullYear();
+  const anonimizar = anonEl && anonEl.checked ? 'true' : 'false';
+
+  let url = `/relatorio/pdf?tipo=${encodeURIComponent(tipo)}&anonimizar=${anonimizar}`;
+  if (TIPOS_RELATORIO_COM_PERIODO.has(tipo)) {
+    if (!Number.isInteger(ano) || ano < 2000 || ano > 2100) {
+      mostrarToast('Informe um ano válido no filtro do Dashboard (2000 a 2100).', 'erro');
+      return;
+    }
+    url += `&mes=${encodeURIComponent(mes)}&ano=${encodeURIComponent(ano)}`;
+  }
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.classList.add('opacity-60', 'cursor-wait');
+  }
+  try {
+    const res = await apiFetch(url);
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao gerar relatório PDF.'), 'erro');
+      return;
+    }
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    window.open(blobUrl, '_blank');
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    mostrarToast('Relatório PDF emitido com sucesso!', 'sucesso');
+  } catch (e) {
+    mostrarToast('Falha ao emitir o relatório PDF.', 'erro');
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.classList.remove('opacity-60', 'cursor-wait');
+    }
   }
 }
 

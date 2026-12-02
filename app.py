@@ -1593,7 +1593,25 @@ def gerar_relatorio_pdf(
         ocultar_custos = not usuario_tem_permissao(current_user, "ver_custos")
         tipo_normalizado = tipo.strip().lower()
 
-        if tipo_normalizado == "mensal":
+        if tipo_normalizado == "executivo":
+            hoje = date.today()
+            m_ref = mes or hoje.month
+            a_ref = ano or hoje.year
+            resumo_dash = ColetaModel.obter_resumo_dashboard(
+                mes=m_ref,
+                ano=a_ref,
+                sla_dias=int(current_user["tenant"].get("sla_dias") or 3),
+                tenant_id=tenant_id,
+            )
+            pdf_buffer = PDFReportGenerator.relatorio_executivo_dashboard(
+                resumo=resumo_dash,
+                mes=m_ref,
+                ano=a_ref,
+                tenant=current_user["tenant"],
+                ocultar_custos=ocultar_custos,
+            )
+            filename = f"Relatorio_Executivo_Dashboard_{m_ref:02d}_{a_ref}.pdf"
+        elif tipo_normalizado == "mensal":
             if mes is None or ano is None:
                 raise HTTPException(
                     status_code=400,
@@ -1616,6 +1634,61 @@ def gerar_relatorio_pdf(
                 ocultar_custos=ocultar_custos,
             )
             filename = "Relatorio_SysFix_Pendentes.pdf"
+        elif tipo_normalizado == "atrasados":
+            pdf_buffer = PDFReportGenerator.relatorio_atrasados(
+                sla_dias=int(current_user["tenant"].get("sla_dias") or 3),
+                anonimizar=anonimizar,
+                tenant_id=tenant_id,
+                nome_empresa=nome_empresa,
+                ocultar_custos=ocultar_custos,
+            )
+            filename = "Relatorio_SysFix_Atrasados_SLA.pdf"
+        elif tipo_normalizado == "entregues":
+            pdf_buffer = PDFReportGenerator.relatorio_entregues(
+                mes=mes,
+                ano=ano,
+                anonimizar=anonimizar,
+                tenant_id=tenant_id,
+                nome_empresa=nome_empresa,
+                ocultar_custos=ocultar_custos,
+            )
+            filename = f"Relatorio_SysFix_Entregues_{mes:02d}_{ano}.pdf" if (mes and ano) else "Relatorio_SysFix_Entregues.pdf"
+        elif tipo_normalizado == "custos":
+            if ocultar_custos:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Você não possui permissão para visualizar ou exportar relatórios de custos.",
+                )
+            pdf_buffer = PDFReportGenerator.relatorio_financeiro_custos(
+                mes=mes,
+                ano=ano,
+                anonimizar=anonimizar,
+                tenant_id=tenant_id,
+                nome_empresa=nome_empresa,
+            )
+            filename = f"Relatorio_Financeiro_Custos_{mes:02d}_{ano}.pdf" if (mes and ano) else "Relatorio_Financeiro_Custos.pdf"
+        elif tipo_normalizado in {"tecnicos", "origens"}:
+            pdf_buffer = PDFReportGenerator.relatorio_por_agrupamento(
+                modo=tipo_normalizado,
+                tenant_id=tenant_id,
+                tenant=current_user["tenant"],
+                ocultar_custos=ocultar_custos,
+            )
+            filename = f"Relatorio_SysFix_{tipo_normalizado.title()}.pdf"
+        elif tipo_normalizado == "laudos":
+            pdf_buffer = PDFReportGenerator.relatorio_laudos_emitidos(
+                tenant_id=tenant_id,
+                tenant=current_user["tenant"],
+            )
+            filename = "Relatorio_SysFix_Laudos_Emitidos.pdf"
+        elif tipo_normalizado == "estoque":
+            itens_est = _get_ops_service().listar_estoque(tenant_id)
+            pdf_buffer = PDFReportGenerator.relatorio_estoque_almoxarifado(
+                itens_estoque=itens_est,
+                tenant=current_user["tenant"],
+                ocultar_custos=ocultar_custos,
+            )
+            filename = "Relatorio_SysFix_Estoque.pdf"
         elif tipo_normalizado == "geral":
             pdf_buffer = PDFReportGenerator.relatorio_geral(
                 anonimizar=anonimizar,
@@ -1627,7 +1700,7 @@ def gerar_relatorio_pdf(
         else:
             raise HTTPException(
                 status_code=400,
-                detail="Tipo de relatório inválido. Use 'mensal', 'pendentes' ou 'geral'.",
+                detail="Tipo de relatório inválido.",
             )
 
         headers = {"Content-Disposition": f'inline; filename="{filename}"'}

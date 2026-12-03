@@ -25,6 +25,14 @@ const CYBER_BOTS_DEF = [
     status: 'Auditando domínios Web/TLS e portas LAN',
   },
   {
+    id: 'bot_search',
+    tab: 'pesquisa',
+    nome: 'Search-Bot',
+    pacote: 'OSINT',
+    cor: '#06B6D4',
+    status: 'Pesquisa Google API com operadores web',
+  },
+  {
     id: 'bot_lab',
     tab: 'laboratorio',
     nome: 'Purple-Bot',
@@ -288,7 +296,7 @@ function baixarRelatorioAutomacaoPdf() {
 // SETOR CIBERSEGURANÇA (BYTE-SCANNER, LAB DIDÁTICO, AUTOMAÇÕES, WIKI & GOV-KEY)
 // ==============================================================================
 
-const CYBER_ALL_TABS = ['auditoria', 'laboratorio', 'automacoes', 'achados', 'checklists', 'conhecimento', 'governanca'];
+const CYBER_ALL_TABS = ['auditoria', 'pesquisa', 'laboratorio', 'automacoes', 'achados', 'checklists', 'conhecimento', 'governanca'];
 
 function alternarCyberTab(tab) {
   const isAdmin = sessaoAtual?.user?.role === 'admin';
@@ -314,6 +322,9 @@ function alternarCyberTab(tab) {
     }
   });
   renderizarCyberBotsDock(false);
+  if (tab === 'pesquisa') {
+    carregarSearchBotConfig();
+  }
 }
 
 function alternarCampoPortasByteScanner() {
@@ -2229,4 +2240,453 @@ async function excluirArtigoKbCyber(id) {
 
 function baixarRelatorioCyberPdf() {
   abrirPdfAutenticado('/cyber/relatorio/pdf', 'Erro ao gerar relatório PDF de Cibersegurança.');
+}
+
+// ==============================================================================
+// SEARCH-BOT — GOOGLE CUSTOM SEARCH JSON API (OSINT & ANÁLISE WEB)
+// ==============================================================================
+
+let searchBotHistoricoCache = [];
+let searchBotResultadoAtual = null;
+
+function alternarPainelConfigGoogleApi() {
+  const el = document.getElementById('painelConfigGoogleApi');
+  if (el) el.classList.toggle('hidden');
+}
+
+async function carregarSearchBotConfig() {
+  try {
+    const res = await apiFetch('/cyber/pesquisa/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('badgeGoogleApiStatus');
+    const info = document.getElementById('infoOrigemGoogleApi');
+    if (badge) {
+      if (data.configurado) {
+        badge.textContent = data.origem === 'env' ? '🟢 Google API Ativa (Servidor)' : '🟢 Google API Conectada';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+      } else {
+        badge.textContent = '🟡 API não configurada (Modo Construtor)';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+      }
+    }
+    if (info) {
+      if (data.configurado) {
+        info.textContent = `Integração ativa (${data.origem === 'env' ? 'Variáveis de ambiente' : 'Configuração da empresa'}) • Chave: ${data.api_key_preview || '****'} • CX: ${data.cx_preview || '****'}.`;
+      } else {
+        info.textContent = 'Configure sua API Key e o Search Engine ID (CX) para executar buscas ao vivo (100 consultas/dia gratuitas pelo Google).';
+      }
+    }
+    searchBotHistoricoCache = Array.isArray(data.historico) ? data.historico : [];
+    renderizarHistoricoSearchBot();
+    atualizarPreviewQueryGoogle();
+  } catch (e) {
+    console.warn('Falha ao carregar config Search-Bot:', e);
+  }
+}
+
+async function salvarConfigGoogleApi(limpar = false) {
+  const apiKey = document.getElementById('sb_cfg_api_key')?.value?.trim() || '';
+  const cx = document.getElementById('sb_cfg_cx')?.value?.trim() || '';
+  if (!limpar && (!apiKey || !cx)) {
+    mostrarToast('Informe a Google API Key e o Search Engine ID (CX).', 'erro');
+    return;
+  }
+  const res = await apiFetch('/cyber/pesquisa/config', {
+    method: 'PUT',
+    body: JSON.stringify({ api_key: apiKey, cx, limpar }),
+  });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao salvar configuração da Google API.'), 'erro');
+    return;
+  }
+  if (document.getElementById('sb_cfg_api_key')) document.getElementById('sb_cfg_api_key').value = '';
+  if (document.getElementById('sb_cfg_cx')) document.getElementById('sb_cfg_cx').value = '';
+  mostrarToast(limpar ? 'Credenciais Google API removidas.' : 'Google Custom Search API configurada com sucesso!', 'sucesso');
+  await carregarSearchBotConfig();
+}
+
+function _extrairDominioJs(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return '';
+  try {
+    const u = txt.includes('://') ? new URL(txt) : new URL(`https://${txt}`);
+    return (u.hostname || '').toLowerCase();
+  } catch {
+    return txt.split('/')[0].split('?')[0].toLowerCase().replace(/[^a-z0-9.\-*]/g, '');
+  }
+}
+
+function atualizarPreviewQueryGoogle() {
+  const previewEl = document.getElementById('sb_query_preview');
+  if (!previewEl) return;
+  const preset = document.getElementById('sb_preset')?.value || 'livre';
+  const dominio = _extrairDominioJs(document.getElementById('sb_alvo')?.value || '');
+  const termo = (document.getElementById('sb_termo')?.value || '').trim();
+  const frase = (document.getElementById('sb_frase')?.value || '').trim().replace(/^"+|"+$/g, '');
+  const inurl = (document.getElementById('sb_inurl')?.value || '').trim().replace(/^"+|"+$/g, '');
+  const intitle = (document.getElementById('sb_intitle')?.value || '').trim().replace(/^"+|"+$/g, '');
+  const intext = (document.getElementById('sb_intext')?.value || '').trim().replace(/^"+|"+$/g, '');
+  const filetype = (document.getElementById('sb_filetype')?.value || '').trim().replace(/^\.+/, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const excluir = (document.getElementById('sb_excluir')?.value || '').trim();
+  const extra = (document.getElementById('sb_extra')?.value || '').trim();
+
+  const partes = [];
+  if (preset === 'subdominios' && dominio) {
+    const base = dominio.startsWith('www.') ? dominio.slice(4) : dominio;
+    partes.push(`site:*.${base}`, `-site:www.${base}`);
+  } else if (preset === 'documentos_publicos') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('(filetype:pdf OR filetype:docx OR filetype:xlsx OR filetype:pptx OR filetype:csv)');
+  } else if (preset === 'paineis_login') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('(inurl:admin OR inurl:login OR inurl:portal OR inurl:dashboard OR intitle:"login")');
+  } else if (preset === 'diretorios_abertos') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('intitle:"index of"');
+  } else if (preset === 'arquivos_config_backup') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('(filetype:env OR filetype:bak OR filetype:sql OR filetype:log OR filetype:conf OR filetype:xml)');
+  } else if (preset === 'apis_endpoints') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('(inurl:api OR inurl:swagger OR inurl:graphql OR inurl:docs OR filetype:json)');
+  } else if (preset === 'erros_tecnologias') {
+    if (dominio) partes.push(`site:${dominio}`);
+    partes.push('("Fatal error" OR "Warning:" OR "Stack trace" OR "powered by" OR "phpinfo")');
+  } else if (preset === 'reputacao_mencoes') {
+    if (dominio) partes.push(`"${dominio}"`, `-site:${dominio}`);
+    partes.push('(vulnerabilidade OR CVE OR vazamento OR phishing OR status OR incidente)');
+  } else if (dominio) {
+    partes.push(`site:${dominio}`);
+  }
+
+  if (termo) partes.push(termo);
+  if (frase) partes.push(`"${frase}"`);
+  if (inurl) partes.push(inurl.includes(' ') ? `inurl:"${inurl}"` : `inurl:${inurl}`);
+  if (intitle) partes.push(intitle.includes(' ') ? `intitle:"${intitle}"` : `intitle:${intitle}`);
+  if (intext) partes.push(intext.includes(' ') ? `intext:"${intext}"` : `intext:${intext}`);
+  if (filetype) partes.push(`filetype:${filetype}`);
+  if (excluir) {
+    excluir.split(/[\s,;]+/).forEach(tk => {
+      const limpo = tk.trim().replace(/^-+/, '');
+      if (limpo) partes.push(`-${limpo}`);
+    });
+  }
+  if (extra) partes.push(extra);
+
+  const q = partes.join(' ').replace(/\s+/g, ' ').trim();
+  previewEl.textContent = q || 'Preencha um alvo ou argumento acima...';
+}
+
+async function copiarQueryGooglePreview() {
+  const txt = document.getElementById('sb_query_preview')?.textContent || '';
+  if (!txt || txt.startsWith('Preencha ')) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    mostrarToast('Query Google copiada!', 'sucesso');
+  } catch {
+    mostrarToast('Não foi possível copiar automaticamente.', 'erro');
+  }
+}
+
+function limparFormularioSearchBot() {
+  const form = document.getElementById('formSearchBotGoogle');
+  if (form) form.reset();
+  atualizarPreviewQueryGoogle();
+}
+
+async function executarSearchBotGoogle(event, start = 1) {
+  if (event) event.preventDefault();
+  const payload = {
+    preset: document.getElementById('sb_preset')?.value || 'livre',
+    alvo: document.getElementById('sb_alvo')?.value?.trim() || '',
+    termo: document.getElementById('sb_termo')?.value?.trim() || '',
+    frase_exata: document.getElementById('sb_frase')?.value?.trim() || '',
+    inurl: document.getElementById('sb_inurl')?.value?.trim() || '',
+    intitle: document.getElementById('sb_intitle')?.value?.trim() || '',
+    intext: document.getElementById('sb_intext')?.value?.trim() || '',
+    filetype: document.getElementById('sb_filetype')?.value?.trim() || '',
+    excluir: document.getElementById('sb_excluir')?.value?.trim() || '',
+    extra_raw: document.getElementById('sb_extra')?.value?.trim() || '',
+    periodo: document.getElementById('sb_periodo')?.value || '',
+    quantidade: Number.parseInt(document.getElementById('sb_qtd')?.value || '10', 10) || 10,
+    start: Number(start) || 1,
+  };
+
+  const btn = document.getElementById('btnExecutarSearchBot');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🔎 Consultando Google API...';
+  }
+  renderizarCyberBotsDock(true);
+  try {
+    const res = await apiFetch('/cyber/pesquisa/executar', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao executar pesquisa no Search-Bot.'), 'erro');
+      return;
+    }
+    const data = await res.json();
+    const pesquisa = data.pesquisa;
+    searchBotResultadoAtual = pesquisa;
+    renderizarResultadoSearchBot(pesquisa);
+    await carregarSearchBotConfig();
+    mostrarToast(
+      pesquisa.modo === 'google_api'
+        ? `Search-Bot retornou ${pesquisa.quantidade_retornada} resultado(s) da Google API!`
+        : 'Query Google montada! Veja os links e instruções no painel.',
+      pesquisa.modo === 'erro_api' ? 'erro' : 'sucesso'
+    );
+  } catch (e) {
+    mostrarToast('Falha de comunicação ao executar Search-Bot.', 'erro');
+  } finally {
+    renderizarCyberBotsDock(false);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🚀 Pesquisar via Google API';
+    }
+  }
+}
+
+function aplicarPresetSugeridoSearchBot(presetId, dominio) {
+  const pEl = document.getElementById('sb_preset');
+  const aEl = document.getElementById('sb_alvo');
+  if (pEl) pEl.value = presetId;
+  if (aEl && dominio) aEl.value = dominio;
+  atualizarPreviewQueryGoogle();
+  executarSearchBotGoogle(null, 1);
+}
+
+function renderizarHistoricoSearchBot() {
+  const listEl = document.getElementById('sb_historico_lista');
+  const countEl = document.getElementById('sb_historico_count');
+  if (!listEl) return;
+  if (countEl) countEl.textContent = `${searchBotHistoricoCache.length} registro(s)`;
+  if (!searchBotHistoricoCache.length) {
+    listEl.innerHTML = '<div class="text-[11px] text-slate-400">Nenhuma pesquisa realizada ainda.</div>';
+    return;
+  }
+  listEl.innerHTML = searchBotHistoricoCache.map((h, idx) => `
+    <div class="p-2.5 rounded-xl bg-violet-50/60 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800 hover:border-cyan-400 transition-all cursor-pointer flex items-start justify-between gap-2" onclick="abrirPesquisaHistoricoSearchBot(${idx})">
+      <div class="min-w-0">
+        <div class="font-bold text-[11px] text-slate-800 dark:text-white truncate">${escaparHtml(h.alvo || h.query)}</div>
+        <div class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300 truncate">${escaparHtml(h.query)}</div>
+        <div class="text-[10px] text-slate-500 mt-0.5">${h.quantidade_retornada || 0} item(ns) • Exposição: <b>${escaparHtml(h.nivel_exposicao || 'Baixo')}</b></div>
+      </div>
+      <button type="button" onclick="event.stopPropagation(); excluirHistoricoSearchBot('${escaparHtml(h.id)}')" class="text-rose-500 hover:text-rose-700 text-xs font-bold shrink-0" title="Excluir">✕</button>
+    </div>
+  `).join('');
+}
+
+function abrirPesquisaHistoricoSearchBot(idx) {
+  const item = searchBotHistoricoCache[idx];
+  if (!item) return;
+  searchBotResultadoAtual = item;
+  renderizarResultadoSearchBot(item);
+}
+
+async function excluirHistoricoSearchBot(itemId) {
+  const res = await apiFetch(`/cyber/pesquisa/historico/${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+  if (res.ok) {
+    await carregarSearchBotConfig();
+  }
+}
+
+function _badgeSevSearchBot(sev) {
+  const s = String(sev || 'Informativa');
+  if (s === 'Crítica') return 'bg-rose-600 text-white';
+  if (s === 'Alta') return 'bg-orange-500 text-white';
+  if (s === 'Média') return 'bg-amber-500 text-white';
+  if (s === 'Baixa') return 'bg-sky-600 text-white';
+  return 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+}
+
+function renderizarResultadoSearchBot(p) {
+  const box = document.getElementById('sb_resultados_box');
+  if (!box || !p) return;
+
+  const resultados = Array.isArray(p.resultados) ? p.resultados : [];
+  const sugestoes = Array.isArray(p.consultas_sugeridas) ? p.consultas_sugeridas : [];
+  const proxStart = (Number(p.start) || 1) + (Number(p.quantidade) || 10);
+
+  const avisoHtml = p.aviso_api ? `
+    <div class="p-3 rounded-xl ${p.modo === 'erro_api' ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200' : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'} border text-xs">
+      <div class="font-bold mb-1">${p.modo === 'erro_api' ? '⚠️ Atenção na chamada da Google API' : 'ℹ️ Modo Construtor Assistido (Google API pendente)'}</div>
+      <div>${escaparHtml(p.aviso_api)}</div>
+    </div>
+  ` : '';
+
+  const cardsHtml = resultados.length ? resultados.map((r, i) => `
+    <div class="p-3.5 rounded-xl bg-slate-50/90 dark:bg-[#1A1430] border border-violet-200/80 dark:border-violet-800 space-y-1.5 text-left">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(r.severidade)}">${escaparHtml(r.severidade)}</span>
+            <span class="text-[10px] font-bold text-cyan-700 dark:text-cyan-300">${escaparHtml(r.categoria || 'Indexado')}</span>
+          </div>
+          <a href="${escaparHtml(r.link)}" target="_blank" rel="noopener noreferrer" class="block text-xs font-extrabold text-violet-700 dark:text-violet-300 hover:underline mt-1 break-all">
+            ${escaparHtml(r.titulo || r.link)}
+          </a>
+          <div class="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono break-all">${escaparHtml(r.link)}</div>
+        </div>
+        <button type="button" onclick="registrarAchadoDeSearchBot(${i})" class="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 text-[10px] font-bold border border-rose-200 dark:border-rose-800 shrink-0">
+          + Registrar Achado
+        </button>
+      </div>
+      ${r.snippet ? `<p class="text-[11px] text-slate-600 dark:text-violet-200/90">${escaparHtml(r.snippet)}</p>` : ''}
+      <div class="pt-1.5 border-t border-violet-100 dark:border-violet-900/60 text-[10px] text-slate-500 dark:text-violet-300/80 space-y-0.5">
+        <div><strong>Diagnóstico:</strong> ${escaparHtml(r.diagnostico || '')}</div>
+        <div><strong>Mitigação:</strong> ${escaparHtml(r.recomendacao || '')}</div>
+      </div>
+    </div>
+  `).join('') : (p.modo === 'google_api' ? `
+    <div class="p-6 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-center text-xs text-emerald-800 dark:text-emerald-200">
+      ✅ Nenhum resultado retornado pelo Google para esta query — bom sinal se você estava buscando exposição de arquivos sensíveis ou diretórios abertos!
+    </div>
+  ` : '');
+
+  const sugestoesHtml = sugestoes.length ? `
+    <div class="pt-3 border-t border-violet-100 dark:border-violet-900/60 space-y-2 text-left">
+      <div class="text-[11px] font-extrabold text-slate-700 dark:text-violet-200">⚡ Auditorias Google Recomendadas para <code>${escaparHtml(p.alvo)}</code></div>
+      <div class="grid sm:grid-cols-2 gap-2">
+        ${sugestoes.map(s => `
+          <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] font-bold text-slate-800 dark:text-white truncate">${escaparHtml(s.nome)}</div>
+              <div class="text-[10px] font-mono text-slate-500 truncate">${escaparHtml(s.query)}</div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button type="button" onclick="aplicarPresetSugeridoSearchBot('${escaparHtml(s.id)}', '${escaparHtml(p.alvo)}')" class="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10px] font-bold">API</button>
+              <a href="${escaparHtml(s.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded-lg bg-white dark:bg-[#141024] border border-violet-200 dark:border-violet-700 text-[10px] font-bold text-violet-700 dark:text-violet-200">↗</a>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
+
+  box.className = 'bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4 text-left';
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
+      <div>
+        <div class="text-xs font-extrabold text-slate-900 dark:text-white">Resultado da Pesquisa Google OSINT</div>
+        <div class="text-[11px] font-mono text-cyan-700 dark:text-cyan-300 break-all mt-0.5">${escaparHtml(p.query)}</div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <a href="${escaparHtml(p.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold">
+          🔎 Abrir no Google ↗
+        </a>
+        <button type="button" onclick="exportarRelatorioSearchBot('txt')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] hover:bg-slate-200 text-slate-700 dark:text-violet-200 text-[11px] font-bold">
+          📄 .TXT
+        </button>
+        <button type="button" onclick="exportarRelatorioSearchBot('json')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] hover:bg-slate-200 text-slate-700 dark:text-violet-200 text-[11px] font-bold">
+          💾 .JSON
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] text-slate-500 font-bold uppercase">Estimado Google</div>
+        <div class="text-base font-extrabold text-slate-900 dark:text-white">${Number(p.total_estimado || 0).toLocaleString('pt-BR')}</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] text-slate-500 font-bold uppercase">Retornados</div>
+        <div class="text-base font-extrabold text-cyan-600 dark:text-cyan-400">${resultados.length}</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] text-slate-500 font-bold uppercase">Exposição</div>
+        <div class="text-base font-extrabold ${p.nivel_exposicao === 'Crítico' || p.nivel_exposicao === 'Alto' ? 'text-rose-600' : 'text-emerald-600'}">${escaparHtml(p.nivel_exposicao || 'Baixo')}</div>
+      </div>
+      <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] text-slate-500 font-bold uppercase">Tempo API</div>
+        <div class="text-base font-extrabold text-slate-900 dark:text-white">${p.tempo_busca_seg ? `${p.tempo_busca_seg}s` : '-'}</div>
+      </div>
+    </div>
+
+    ${avisoHtml}
+    <div class="space-y-2.5">${cardsHtml}</div>
+
+    ${p.modo === 'google_api' && resultados.length >= (Number(p.quantidade) || 10) && proxStart <= 91 ? `
+      <div class="flex justify-end">
+        <button type="button" onclick="executarSearchBotGoogle(null, ${proxStart})" class="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold">
+          Próxima página (a partir do #${proxStart}) →
+        </button>
+      </div>
+    ` : ''}
+
+    ${sugestoesHtml}
+  `;
+}
+
+async function registrarAchadoDeSearchBot(idx) {
+  if (!searchBotResultadoAtual || !Array.isArray(searchBotResultadoAtual.resultados)) return;
+  const r = searchBotResultadoAtual.resultados[idx];
+  if (!r) return;
+  const payload = {
+    titulo: `[OSINT Google] ${r.categoria || 'Exposição Web'}: ${(r.titulo || r.link).slice(0, 90)}`,
+    severidade: r.severidade === 'Informativa' ? 'Baixa' : (r.severidade || 'Média'),
+    categoria: 'OSINT / Exposição Pública',
+    alvo: r.link || searchBotResultadoAtual.alvo || 'Web',
+    descricao: `${r.diagnostico}\nURL encontrada: ${r.link}\nQuery: ${searchBotResultadoAtual.query}\nTrecho: ${r.snippet || '-'}`,
+    recomendacao: r.recomendacao || 'Revisar exposição pública e aplicar X-Robots-Tag: noindex ou autenticação.',
+  };
+  const res = await apiFetch('/cyber/achados', { method: 'POST', body: JSON.stringify(payload) });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao registrar achado no Patch-Bot.'), 'erro');
+    return;
+  }
+  mostrarToast('Achado registrado na fila de Vulnerabilidades (Patch-Bot)!', 'sucesso');
+}
+
+function exportarRelatorioSearchBot(formato = 'txt') {
+  if (!searchBotResultadoAtual) return;
+  const p = searchBotResultadoAtual;
+  let conteudo = '';
+  let mime = 'text/plain;charset=utf-8';
+  let ext = 'txt';
+
+  if (formato === 'json') {
+    conteudo = JSON.stringify(p, null, 2);
+    mime = 'application/json;charset=utf-8';
+    ext = 'json';
+  } else {
+    const linhas = [
+      '========================================================================',
+      'SYSFIX — RELATÓRIO SEARCH-BOT (GOOGLE CUSTOM SEARCH API OSINT)',
+      '========================================================================',
+      `Data/Hora: ${p.criado_em || '-'}`,
+      `Operador: ${p.actor || '-'}`,
+      `Alvo/Domínio: ${p.alvo || '-'}`,
+      `Query Google: ${p.query || '-'}`,
+      `Link Oficial: ${p.google_url || '-'}`,
+      `Modo: ${p.modo || '-'} | Estimado Google: ${p.total_estimado || 0} | Retornados: ${p.quantidade_retornada || 0}`,
+      `Nível de Exposição: ${p.nivel_exposicao || 'Baixo'}`,
+      '',
+      '--- RESULTADOS ANALISADOS ---',
+    ];
+    (p.resultados || []).forEach((r, i) => {
+      linhas.push(
+        `\n[${i + 1}] (${r.severidade}) ${r.categoria}`,
+        `Título: ${r.titulo}`,
+        `Link: ${r.link}`,
+        `Trecho: ${r.snippet || '-'}`,
+        `Diagnóstico: ${r.diagnostico}`,
+        `Mitigação: ${r.recomendacao}`
+      );
+    });
+    conteudo = linhas.join('\n');
+  }
+
+  const blob = new Blob([conteudo], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `SearchBot_OSINT_${(p.alvo || 'pesquisa').replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }

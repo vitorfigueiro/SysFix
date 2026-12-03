@@ -1273,6 +1273,7 @@
           <div class="flex flex-wrap items-center gap-2">
             <div class="flex flex-wrap gap-1 bg-white dark:bg-[#141024] p-1 rounded-xl border border-violet-200 dark:border-violet-800">
               <button id="btnCyberTab_auditoria" type="button" onclick="alternarCyberTab('auditoria')" class="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-violet-600 text-white">🔍 Byte-Scanner</button>
+              <button id="btnCyberTab_pesquisa" type="button" onclick="alternarCyberTab('pesquisa')" class="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-800 dark:text-violet-200">🌐 Search-Bot</button>
               <button id="btnCyberTab_laboratorio" type="button" onclick="alternarCyberTab('laboratorio')" class="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-800 dark:text-violet-200">🎯 Purple-Bot</button>
               <button id="btnCyberTab_automacoes" type="button" onclick="alternarCyberTab('automacoes')" class="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-800 dark:text-violet-200">🛡️ Auto-Shield</button>
               <button id="btnCyberTab_achados" type="button" onclick="alternarCyberTab('achados')" class="px-2.5 py-1.5 text-xs font-semibold rounded-lg text-violet-800 dark:text-violet-200">🐞 Vulnerabilidades</button>
@@ -1298,7 +1299,7 @@
               Minimizar
             </button>
           </div>
-          <div id="cyberBotsBody" class="grid sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5"></div>
+          <div id="cyberBotsBody" class="grid sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-2.5"></div>
         </div>
 
         <div id="cyberKpiStrip" class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1497,6 +1498,195 @@
             <div class="lg:col-span-2 bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4">
               <div id="detalheCenarioDidatico" class="space-y-4"></div>
               <div id="resultadoSimulacaoDidatica" class="hidden p-4 rounded-xl bg-violet-50/80 dark:bg-[#1C1633] border border-violet-200 dark:border-violet-800 space-y-2.5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Aba Search-Bot: Pesquisa Google via API Oficial (OSINT & Análise de Links/Sistemas Web) -->
+        <div id="cyberTab_pesquisa" class="space-y-4 hidden text-xs">
+          <!-- Cabeçalho + Status da Google Custom Search API -->
+          <div class="bg-white dark:bg-[#141024] p-4 rounded-2xl border border-cyan-200 dark:border-cyan-900/70 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <span>🌐 Search-Bot — Pesquisa Google API (OSINT &amp; Análise Web)</span>
+                <span id="badgeGoogleApiStatus" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Verificando API...</span>
+              </h3>
+              <p class="text-[11px] text-slate-500 dark:text-violet-300/80">
+                Analise links, domínios e sistemas web usando operadores avançados do Google (<code>site:</code>, <code>inurl:</code>, <code>intitle:</code>, <code>intext:</code>, <code>filetype:</code>, exclusões) via <strong>Google Custom Search JSON API</strong> oficial — sem bloqueios ou CAPTCHA.
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="alternarPainelConfigGoogleApi()" class="px-3 py-1.5 rounded-xl bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 dark:hover:bg-cyan-900/60 text-cyan-800 dark:text-cyan-200 font-bold border border-cyan-200 dark:border-cyan-800 transition-all">
+                ⚙️ Configurar Google API
+              </button>
+            </div>
+          </div>
+
+          <!-- Painel Retrátil de Configuração da Google Custom Search API -->
+          <div id="painelConfigGoogleApi" class="hidden bg-cyan-50/70 dark:bg-[#101C2A] p-4 rounded-2xl border border-cyan-200 dark:border-cyan-800 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 class="text-xs font-extrabold text-cyan-900 dark:text-cyan-200">🔑 Integração Oficial — Google Custom Search JSON API</h4>
+                <p id="infoOrigemGoogleApi" class="text-[11px] text-cyan-800/80 dark:text-cyan-300/80">Configure sua API Key e o Search Engine ID (CX) para executar buscas ao vivo (100 consultas/dia gratuitas pelo Google).</p>
+              </div>
+              <button type="button" onclick="alternarPainelConfigGoogleApi()" class="text-cyan-700 dark:text-cyan-300 font-bold">✕ Fechar</button>
+            </div>
+            <div class="grid md:grid-cols-3 gap-3 items-end">
+              <div>
+                <label class="block text-[11px] font-bold mb-1">Google API Key *</label>
+                <input type="password" id="sb_cfg_api_key" placeholder="AIzaSy..." class="w-full px-3 py-2 rounded-xl border border-cyan-300 dark:border-cyan-800 bg-white dark:bg-[#141024] outline-none">
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold mb-1">Search Engine ID (CX) *</label>
+                <input type="text" id="sb_cfg_cx" placeholder="Ex: 0123456789abcdef0" class="w-full px-3 py-2 rounded-xl border border-cyan-300 dark:border-cyan-800 bg-white dark:bg-[#141024] outline-none">
+              </div>
+              <div class="flex gap-2">
+                <button type="button" onclick="salvarConfigGoogleApi(false)" class="flex-1 py-2 px-3 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-bold shadow-sm">
+                  💾 Salvar Credenciais
+                </button>
+                <button type="button" onclick="salvarConfigGoogleApi(true)" class="py-2 px-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 font-bold border border-rose-200 dark:border-rose-800">
+                  Limpar
+                </button>
+              </div>
+            </div>
+            <div class="p-3 rounded-xl bg-white/80 dark:bg-[#141024] border border-cyan-200/70 dark:border-cyan-900 text-[11px] text-slate-600 dark:text-violet-200 space-y-1">
+              <div class="font-bold text-slate-800 dark:text-white">Como obter suas credenciais oficiais do Google (2 minutos):</div>
+              <div>1. Crie um mecanismo em <a href="https://programmablesearchengine.google.com/" target="_blank" rel="noopener" class="text-cyan-700 dark:text-cyan-300 underline font-semibold">programmablesearchengine.google.com</a> ativando <strong>"Pesquisar em toda a web"</strong> e copie o <strong>ID do mecanismo de pesquisa (CX)</strong>.</div>
+              <div>2. No <a href="https://console.cloud.google.com/apis/library/customsearch.googleapis.com" target="_blank" rel="noopener" class="text-cyan-700 dark:text-cyan-300 underline font-semibold">Google Cloud Console</a>, ative a <strong>Custom Search API</strong> e gere uma <strong>Chave de API (API Key)</strong>.</div>
+              <div>3. Cole acima e clique em <strong>Salvar Credenciais</strong> (ou configure <code>GOOGLE_CSE_API_KEY</code> e <code>GOOGLE_CSE_CX</code> nas variáveis de ambiente do servidor).</div>
+            </div>
+          </div>
+
+          <div class="grid lg:grid-cols-3 gap-5">
+            <!-- Coluna Esquerda: Construtor de Pesquisa & Argumentos -->
+            <div class="space-y-4">
+              <form id="formSearchBotGoogle" onsubmit="executarSearchBotGoogle(event, 1)" class="bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-3">
+                <h4 class="text-sm font-extrabold text-slate-900 dark:text-white">🧩 Montar Pesquisa com Argumentos</h4>
+
+                <div>
+                  <label class="block text-[11px] font-bold mb-1">Tipo / Preset de Análise Web</label>
+                  <select id="sb_preset" onchange="atualizarPreviewQueryGoogle()" class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl outline-none bg-white dark:bg-[#1A1430]">
+                    <option value="livre">🔎 Pesquisa Livre / Todos os Argumentos</option>
+                    <option value="paginas_indexadas">🌐 Páginas Indexadas do Domínio</option>
+                    <option value="subdominios">🧭 Descoberta de Subdomínios Indexados</option>
+                    <option value="documentos_publicos">📄 Documentos Públicos (PDF/DOCX/XLSX/CSV)</option>
+                    <option value="paineis_login">🔐 Painéis Admin, Login &amp; Portais</option>
+                    <option value="diretorios_abertos">📂 Diretórios Abertos (Index Of)</option>
+                    <option value="arquivos_config_backup">⚠️ Backups, Logs &amp; Arquivos de Config</option>
+                    <option value="apis_endpoints">⚡ APIs, Swagger &amp; Endpoints Públicos</option>
+                    <option value="erros_tecnologias">🐞 Erros de Servidor &amp; Fingerprinting</option>
+                    <option value="reputacao_mencoes">📰 Reputação, Menções &amp; Alertas Externos</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-[11px] font-bold mb-1">Link, Domínio ou Sistema Web (<code>site:</code>)</label>
+                  <input type="text" id="sb_alvo" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: https://meusistema.com.br ou empresa.gov.br" class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1">Palavras-chave</label>
+                    <input type="text" id="sb_termo" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: relatorio, api" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1">Frase Exata (<code>"..."</code>)</label>
+                    <input type="text" id="sb_frase" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: acesso restrito" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1"><code>inurl:</code> (na URL)</label>
+                    <input type="text" id="sb_inurl" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: admin, login, api" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1"><code>intitle:</code> (no Título)</label>
+                    <input type="text" id="sb_intitle" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: index of, dashboard" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1"><code>intext:</code> (no Conteúdo)</label>
+                    <input type="text" id="sb_intext" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: versão, cpf, token" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1"><code>filetype:</code> (Arquivo)</label>
+                    <input type="text" id="sb_filetype" oninput="atualizarPreviewQueryGoogle()" placeholder="pdf, docx, xlsx, sql, env" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1">Excluir (<code>-termo</code>)</label>
+                    <input type="text" id="sb_excluir" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: www blog loja" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1">Período</label>
+                    <select id="sb_periodo" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none bg-white dark:bg-[#1A1430]">
+                      <option value="">Qualquer data</option>
+                      <option value="d1">Últimas 24 horas</option>
+                      <option value="w1">Última semana</option>
+                      <option value="m1">Último mês</option>
+                      <option value="m6">Últimos 6 meses</option>
+                      <option value="y1">Último ano</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="col-span-2">
+                    <label class="block text-[11px] font-semibold mb-1">Operadores Extras (<code>OR</code>, <code>related:</code>, etc.)</label>
+                    <input type="text" id="sb_extra" oninput="atualizarPreviewQueryGoogle()" placeholder="Ex: (inurl:v1 OR inurl:v2)" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold mb-1">Qtd. API</label>
+                    <select id="sb_qtd" class="w-full px-2.5 py-1.5 border border-violet-200 dark:border-violet-800 rounded-xl outline-none bg-white dark:bg-[#1A1430]">
+                      <option value="10">10 itens</option>
+                      <option value="5">5 itens</option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- Preview em tempo real da Query -->
+                <div class="p-2.5 rounded-xl bg-slate-900 text-cyan-300 font-mono text-[11px] space-y-1">
+                  <div class="flex items-center justify-between text-[10px] text-slate-400">
+                    <span>QUERY GOOGLE MONTADA</span>
+                    <button type="button" onclick="copiarQueryGooglePreview()" class="text-cyan-400 hover:underline font-sans font-bold">Copiar</button>
+                  </div>
+                  <div id="sb_query_preview" class="break-all">Preencha um alvo ou argumento acima...</div>
+                </div>
+
+                <div class="flex gap-2">
+                  <button id="btnExecutarSearchBot" type="submit" class="flex-1 py-2.5 bg-cyan-600 hover:bg-cyan-700 text-white font-bold rounded-xl shadow-sm transition-all">
+                    🚀 Pesquisar via Google API
+                  </button>
+                  <button type="button" onclick="limparFormularioSearchBot()" class="px-3 py-2.5 bg-slate-100 dark:bg-[#1C1633] hover:bg-slate-200 text-slate-700 dark:text-violet-200 font-bold rounded-xl">
+                    Limpar
+                  </button>
+                </div>
+              </form>
+
+              <!-- Histórico de Pesquisas -->
+              <div class="bg-white dark:bg-[#141024] p-4 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-2.5">
+                <div class="flex items-center justify-between">
+                  <h4 class="text-xs font-extrabold text-slate-900 dark:text-white">🕘 Histórico do Search-Bot</h4>
+                  <span id="sb_historico_count" class="text-[10px] text-slate-400">0</span>
+                </div>
+                <div id="sb_historico_lista" class="space-y-2 max-h-64 overflow-y-auto custom-scrollbar"></div>
+              </div>
+            </div>
+
+            <!-- Coluna Direita (2 cols): Resultados, Análise de Exposição e Sugestões -->
+            <div class="lg:col-span-2 space-y-4">
+              <div id="sb_resultados_box" class="bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm min-h-[420px] flex flex-col justify-center items-center text-center text-slate-500 dark:text-violet-300/80">
+                <div class="text-3xl mb-2">🌐🤖</div>
+                <div class="text-sm font-bold text-slate-800 dark:text-white">Search-Bot pronto para analisar links e sistemas web</div>
+                <p class="text-xs max-w-md mt-1">
+                  Escolha um preset ou combine operadores Google (<code>site:</code>, <code>filetype:</code>, <code>inurl:</code>, <code>intitle:</code>, <code>intext:</code>) à esquerda para mapear exposição pública, documentos, subdomínios, painéis e APIs.
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -2781,7 +2971,7 @@
 
   <script src="/static/app.js?v=2.8.7"></script>
   <script src="/static/laudos_ops.js?v=2.8.8"></script>
-  <script src="/static/automation_cyber.js?v=2.8.7"></script>
+  <script src="/static/automation_cyber.js?v=2.8.8"></script>
   <script src="/static/auth_security_ui.js?v=2.8.2"></script>
 </body>
 </html>

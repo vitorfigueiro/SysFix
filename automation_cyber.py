@@ -33,6 +33,8 @@ _VALID_COLLECTIONS = {
     "cyber_checklists",
     "cyber_kb",
     "cyber_automacoes",
+    "cyber_pesquisas_google",
+    "cyber_google_config",
 }
 
 AUTOMACAO_PILARES = {
@@ -641,6 +643,8 @@ class LocalSecurityOpsStore:
             "cyber_checklists": [],
             "cyber_kb": [],
             "cyber_automacoes": [],
+            "cyber_pesquisas_google": [],
+            "cyber_google_config": [],
         }
 
     def _read_unlocked(self) -> dict:
@@ -3345,6 +3349,473 @@ class AutomationCyberService:
             return conteudo, "text/plain; charset=utf-8", "sysfix_monitor_diario.ps1"
 
         raise ValueError("Tipo de script defensivo inválido.")
+
+    # ==========================================================================
+    # SEARCH-BOT (GOOGLE CUSTOM SEARCH JSON API — OSINT & ANÁLISE WEB DEFENSIVA)
+    # ==========================================================================
+
+    @staticmethod
+    def _extrair_dominio_osint(alvo: str) -> str:
+        bruto = str(alvo or "").strip()
+        if not bruto:
+            return ""
+        if "://" in bruto:
+            parsed = urllib.parse.urlparse(bruto)
+            host = (parsed.hostname or "").strip().lower()
+        else:
+            host = bruto.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip().lower()
+            if ":" in host and not host.startswith("["):
+                host = host.split(":", 1)[0]
+        host = re.sub(r"[^a-z0-9.\-*]", "", host)
+        return host[:180]
+
+    def _resolver_credenciais_google_cse(self, tenant: dict[str, Any] | None) -> dict[str, Any]:
+        tid = str((tenant or {}).get("id") or "default")
+        try:
+            saved = self.store.get_item("cyber_google_config", "google_cse", tid)
+        except Exception:
+            saved = None
+        if saved:
+            s_key = str(saved.get("api_key") or "").strip()
+            s_cx = str(saved.get("cx") or "").strip()
+            if s_key and s_cx:
+                return {"api_key": s_key, "cx": s_cx, "origem": "tenant", "configurado": True}
+        gov = (tenant or {}).get("cyber_governanca") or {}
+        t_key = str(gov.get("google_cse_api_key") or "").strip()
+        t_cx = str(gov.get("google_cse_cx") or "").strip()
+        if t_key and t_cx:
+            return {"api_key": t_key, "cx": t_cx, "origem": "tenant", "configurado": True}
+        e_key = str(os.getenv("GOOGLE_CSE_API_KEY") or "").strip()
+        e_cx = str(os.getenv("GOOGLE_CSE_CX") or "").strip()
+        if e_key and e_cx:
+            return {"api_key": e_key, "cx": e_cx, "origem": "env", "configurado": True}
+        return {"api_key": "", "cx": "", "origem": "nao_configurado", "configurado": False}
+
+    def salvar_config_pesquisa_google(
+        self,
+        tenant: dict[str, Any],
+        api_key: str = "",
+        cx: str = "",
+        limpar: bool = False,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        tid = str(tenant.get("id") or "default")
+        if limpar:
+            self.store.delete_item("cyber_google_config", "google_cse", tid)
+            return self.obter_config_pesquisa_google(tenant)
+        k = str(api_key or "").strip()
+        c = str(cx or "").strip()
+        if not k or not c:
+            raise ValueError("Informe tanto a Google API Key quanto o Search Engine ID (CX).")
+        if len(k) < 12 or len(c) < 5:
+            raise ValueError("Chave de API ou Search Engine ID (CX) parece inválido.")
+        existente = self.store.get_item("cyber_google_config", "google_cse", tid)
+        payload_cfg = {
+            "id": "google_cse",
+            "tenant_id": tid,
+            "api_key": k[:200],
+            "cx": c[:120],
+            "atualizado_em": _now_iso(),
+            "atualizado_por": actor or "Admin",
+        }
+        self.store.upsert_item("cyber_google_config", payload_cfg, tid)
+        return self.obter_config_pesquisa_google(tenant)
+
+    def listar_pesquisas_google(self, tenant_id: str) -> list[dict[str, Any]]:
+        return self.store.list_items("cyber_pesquisas_google", tenant_id)[:30]
+
+    def excluir_pesquisa_google(self, tenant_id: str, item_id: str) -> bool:
+        return self.store.delete_item("cyber_pesquisas_google", item_id, tenant_id)
+
+    def obter_config_pesquisa_google(self, tenant: dict[str, Any]) -> dict[str, Any]:
+        tid = str(tenant.get("id") or "default")
+        creds = self._resolver_credenciais_google_cse(tenant)
+        key_preview = ""
+        cx_preview = ""
+        if creds["api_key"]:
+            k = creds["api_key"]
+            key_preview = f"{k[:6]}…{k[-4:]}" if len(k) > 12 else "****"
+        if creds["cx"]:
+            c = creds["cx"]
+            cx_preview = f"{c[:6]}…{c[-4:]}" if len(c) > 12 else c
+        return {
+            "configurado": creds["configurado"],
+            "origem": creds["origem"],
+            "api_key_preview": key_preview,
+            "cx_preview": cx_preview,
+            "presets": GOOGLE_OSINT_PRESETS,
+            "historico": self.listar_pesquisas_google(tid),
+        }
+
+    @classmethod
+    def montar_query_google_osint(
+        cls,
+        preset: str = "livre",
+        alvo: str = "",
+        termo: str = "",
+        frase_exata: str = "",
+        inurl: str = "",
+        intitle: str = "",
+        intext: str = "",
+        filetype: str = "",
+        excluir: str = "",
+        extra_raw: str = "",
+    ) -> dict[str, Any]:
+        preset_key = str(preset or "livre").strip().lower()
+        dominio = cls._extrair_dominio_osint(alvo)
+        partes: list[str] = []
+
+        if preset_key == "paginas_indexadas":
+            if dominio:
+                partes.append(f"site:{dominio}")
+        elif preset_key == "subdominios":
+            if dominio:
+                base_dom = dominio[4:] if dominio.startswith("www.") else dominio
+                partes.append(f"site:*.{base_dom}")
+                partes.append(f"-site:www.{base_dom}")
+        elif preset_key == "documentos_publicos":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append("(filetype:pdf OR filetype:docx OR filetype:xlsx OR filetype:pptx OR filetype:csv)")
+        elif preset_key == "paineis_login":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append('(inurl:admin OR inurl:login OR inurl:portal OR inurl:dashboard OR intitle:"login")')
+        elif preset_key == "diretorios_abertos":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append('intitle:"index of"')
+        elif preset_key == "arquivos_config_backup":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append("(filetype:env OR filetype:bak OR filetype:sql OR filetype:log OR filetype:conf OR filetype:xml)")
+        elif preset_key == "apis_endpoints":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append("(inurl:api OR inurl:swagger OR inurl:graphql OR inurl:docs OR filetype:json)")
+        elif preset_key == "erros_tecnologias":
+            if dominio:
+                partes.append(f"site:{dominio}")
+            partes.append('("Fatal error" OR "Warning:" OR "Stack trace" OR "powered by" OR "phpinfo")')
+        elif preset_key == "reputacao_mencoes":
+            if dominio:
+                partes.append(f'"{dominio}"')
+                partes.append(f"-site:{dominio}")
+            partes.append("(vulnerabilidade OR CVE OR vazamento OR phishing OR status OR incidente)")
+        else:
+            if dominio:
+                partes.append(f"site:{dominio}")
+
+        termo_limpo = str(termo or "").strip()
+        if termo_limpo:
+            partes.append(termo_limpo[:200])
+
+        frase_limpa = str(frase_exata or "").strip().strip('"')
+        if frase_limpa:
+            partes.append(f'"{frase_limpa[:140]}"')
+
+        for op_nome, op_val in (
+            ("inurl", inurl),
+            ("intitle", intitle),
+            ("intext", intext),
+        ):
+            v = str(op_val or "").strip()
+            if v:
+                v_clean = v.strip('"')[:120]
+                partes.append(f'{op_nome}:"{v_clean}"' if " " in v_clean else f"{op_nome}:{v_clean}")
+
+        ft_limpo = re.sub(r"[^a-z0-9]", "", str(filetype or "").strip().lower().lstrip("."))[:16]
+        if ft_limpo:
+            partes.append(f"filetype:{ft_limpo}")
+
+        excl_limpo = str(excluir or "").strip()
+        if excl_limpo:
+            for token in re.split(r"[\s,;]+", excl_limpo):
+                tk = token.strip().lstrip("-")
+                if tk:
+                    partes.append(f"-{tk[:60]}")
+
+        extra_limpo = str(extra_raw or "").strip()
+        if extra_limpo:
+            partes.append(extra_limpo[:220])
+
+        query_final = re.sub(r"\s+", " ", " ".join(partes)).strip()
+        if not query_final:
+            raise ValueError("Informe ao menos um domínio/link, preset ou argumento de pesquisa.")
+
+        google_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(query_final)}"
+        return {
+            "query": query_final,
+            "dominio": dominio,
+            "preset": preset_key,
+            "google_url": google_url,
+            "filetype": ft_limpo,
+        }
+
+    @staticmethod
+    def _analisar_resultado_osint(item: dict[str, Any], dominio_alvo: str = "") -> dict[str, Any]:
+        link = str(item.get("link") or "").strip()
+        titulo = str(item.get("title") or "").strip()
+        snippet = str(item.get("snippet") or "").strip()
+        display_link = str(item.get("displayLink") or "").strip()
+        mime = str(item.get("mime") or "").strip()
+        file_format = str(item.get("fileFormat") or "").strip()
+
+        texto_comb = f"{link} {titulo} {snippet}".lower()
+        severidade = "Informativa"
+        categoria = "Página Indexada"
+        diagnostico = "Conteúdo público indexado normalmente pelo Google."
+        recomendacao = "Revise periodicamente se esta URL deve permanecer pública ou receber X-Robots-Tag: noindex."
+
+        if re.search(r"\.(env|sql|bak|backup|old|dump|key|pem|p12|htpasswd|kdbx)(\?|$|/)", link.lower()):
+            severidade = "Crítica"
+            categoria = "Arquivo Sensível / Backup Exposto"
+            diagnostico = "Extensão de arquivo sensível ou backup detectada em resultado público do Google."
+            recomendacao = "Remova o arquivo imediatamente da raiz web, rotacione credenciais potencialmente expostas e solicite remoção do índice no Google Search Console."
+        elif "index of /" in texto_comb or "parent directory" in texto_comb:
+            severidade = "Alta"
+            categoria = "Listagem de Diretório Aberta"
+            diagnostico = "Possível directory listing ativo expondo estrutura interna de arquivos."
+            recomendacao = "Desative autoindex no Nginx/Apache (`autoindex off;` ou `Options -Indexes`) e restrinja acesso."
+        elif any(k in texto_comb for k in ("fatal error", "stack trace", "phpinfo()", "traceback (most recent", "sqlstate[")):
+            severidade = "Alta"
+            categoria = "Vazamento de Erro / Debug"
+            diagnostico = "Mensagem de erro técnico ou modo debug indexado publicamente."
+            recomendacao = "Desative modo DEBUG em produção (`display_errors=Off`) e oculte stacktraces de usuários finais."
+        elif any(k in link.lower() for k in ("/admin", "/wp-admin", "/login", "/painel", "/dashboard", "/phpmyadmin", "/cpanel", "/manager")):
+            severidade = "Média"
+            categoria = "Painel Administrativo / Login Indexado"
+            diagnostico = "Interface de autenticação ou administração acessível e indexada nos buscadores."
+            recomendacao = "Restrinja o acesso via VPN/IP allowlist, adicione `noindex` e habilite 2FA + rate limiting."
+        elif re.search(r"\.(pdf|docx?|xlsx?|pptx?|csv|xml|json|log|conf)(\?|$)", link.lower()) or bool(file_format):
+            severidade = "Média"
+            categoria = f"Documento / Arquivo Público ({file_format or mime or 'Arquivo'})"
+            diagnostico = "Documento ou arquivo de dados indexado publicamente — verifique se há dados pessoais (LGPD) ou metadados internos."
+            recomendacao = "Valide se o documento pode ser público; caso contenha dados internos/LGPD, proteja com autenticação e remova do índice."
+        elif any(k in link.lower() for k in ("/api/", "/swagger", "/graphql", "/openapi", "/api-docs")):
+            severidade = "Média"
+            categoria = "Endpoint / Documentação de API"
+            diagnostico = "Documentação ou rota de API descoberta na indexação pública."
+            recomendacao = "Garanta autenticação obrigatória em todos os endpoints e desative Swagger público em produção."
+
+        return {
+            "titulo": titulo or link,
+            "link": link,
+            "display_link": display_link,
+            "snippet": snippet,
+            "mime": mime,
+            "file_format": file_format,
+            "severidade": severidade,
+            "categoria": categoria,
+            "diagnostico": diagnostico,
+            "recomendacao": recomendacao,
+            "dominio_alvo": dominio_alvo,
+        }
+
+    def executar_pesquisa_google(
+        self,
+        tenant: dict[str, Any],
+        preset: str = "livre",
+        alvo: str = "",
+        termo: str = "",
+        frase_exata: str = "",
+        inurl: str = "",
+        intitle: str = "",
+        intext: str = "",
+        filetype: str = "",
+        excluir: str = "",
+        extra_raw: str = "",
+        periodo: str = "",
+        quantidade: int = 10,
+        start: int = 1,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        tid = str(tenant.get("id") or "default")
+        montado = self.montar_query_google_osint(
+            preset=preset,
+            alvo=alvo,
+            termo=termo,
+            frase_exata=frase_exata,
+            inurl=inurl,
+            intitle=intitle,
+            intext=intext,
+            filetype=filetype,
+            excluir=excluir,
+            extra_raw=extra_raw,
+        )
+        query_final = montado["query"]
+        dominio = montado["dominio"]
+        google_url = montado["google_url"]
+
+        num_safe = max(1, min(10, int(quantidade or 10)))
+        start_safe = max(1, min(91, int(start or 1)))
+        periodo_clean = str(periodo or "").strip().lower()
+        if periodo_clean not in {"", "d1", "w1", "m1", "m6", "y1"}:
+            periodo_clean = ""
+
+        # Consultas defensivas complementares para o mesmo domínio
+        consultas_sugeridas: list[dict[str, str]] = []
+        if dominio:
+            for p_info in GOOGLE_OSINT_PRESETS:
+                if p_info["id"] == "livre":
+                    continue
+                try:
+                    q_s = self.montar_query_google_osint(preset=p_info["id"], alvo=dominio)
+                    consultas_sugeridas.append({
+                        "id": p_info["id"],
+                        "nome": p_info["nome"],
+                        "query": q_s["query"],
+                        "google_url": q_s["google_url"],
+                    })
+                except Exception:
+                    continue
+
+        creds = self._resolver_credenciais_google_cse(tenant)
+        resultados: list[dict[str, Any]] = []
+        total_estimado = 0
+        tempo_busca_seg = 0.0
+        modo = "google_api"
+        aviso_api = ""
+
+        if not creds["configurado"]:
+            modo = "construtor_assistido"
+            aviso_api = (
+                "Google Custom Search API ainda não configurada. A query completa e os links oficiais foram montados abaixo; "
+                "configure sua API Key + Search Engine ID (CX) no painel acima para receber os resultados ao vivo direto dentro do SysFix."
+            )
+        else:
+            params: dict[str, Any] = {
+                "key": creds["api_key"],
+                "cx": creds["cx"],
+                "q": query_final,
+                "num": num_safe,
+                "start": start_safe,
+                "hl": "pt-BR",
+            }
+            if periodo_clean:
+                params["dateRestrict"] = periodo_clean
+            endpoint = "https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(params)
+            req = urllib.request.Request(
+                endpoint,
+                headers={"User-Agent": "SysFix-SearchBot-OSINT/2.8", "Accept": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                info = body.get("searchInformation") or {}
+                total_estimado = int(str(info.get("totalResults") or "0").replace(".", "").replace(",", "") or 0)
+                tempo_busca_seg = round(float(info.get("searchTime") or 0.0), 3)
+                for raw_item in body.get("items") or []:
+                    resultados.append(self._analisar_resultado_osint(raw_item, dominio))
+            except urllib.error.HTTPError as he:
+                err_txt = ""
+                try:
+                    err_json = json.loads(he.read().decode("utf-8", errors="replace"))
+                    err_txt = str((err_json.get("error") or {}).get("message") or "")
+                except Exception:
+                    err_txt = str(he)
+                modo = "erro_api"
+                if he.code == 429:
+                    aviso_api = f"Cota diária da Google Custom Search API atingida (HTTP 429). {err_txt}"
+                elif he.code in {400, 401, 403}:
+                    aviso_api = f"Credenciais da Google Custom Search API rejeitadas (HTTP {he.code}): {err_txt}"
+                else:
+                    aviso_api = f"Erro HTTP {he.code} ao consultar a Google Custom Search API: {err_txt}"
+            except Exception as exc:
+                modo = "erro_api"
+                aviso_api = f"Não foi possível conectar à Google Custom Search API: {exc}"
+
+        contagem_sev = {"Crítica": 0, "Alta": 0, "Média": 0, "Baixa": 0, "Informativa": 0}
+        for r in resultados:
+            sev = r.get("severidade") or "Informativa"
+            contagem_sev[sev] = contagem_sev.get(sev, 0) + 1
+
+        nivel_exposicao = "Baixo"
+        if contagem_sev["Crítica"] > 0:
+            nivel_exposicao = "Crítico"
+        elif contagem_sev["Alta"] > 0:
+            nivel_exposicao = "Alto"
+        elif contagem_sev["Média"] > 0:
+            nivel_exposicao = "Médio"
+
+        registro = {
+            "id": uuid.uuid4().hex[:12],
+            "tenant_id": tid,
+            "criado_em": _now_iso(),
+            "actor": actor or "Operador",
+            "preset": montado["preset"],
+            "alvo": dominio or alvo[:160],
+            "query": query_final,
+            "google_url": google_url,
+            "modo": modo,
+            "aviso_api": aviso_api,
+            "total_estimado": total_estimado,
+            "tempo_busca_seg": tempo_busca_seg,
+            "quantidade_retornada": len(resultados),
+            "nivel_exposicao": nivel_exposicao,
+            "contagem_severidade": contagem_sev,
+            "resultados": resultados[:10],
+            "consultas_sugeridas": consultas_sugeridas,
+            "start": start_safe,
+            "quantidade": num_safe,
+            "periodo": periodo_clean,
+        }
+        self.store.upsert_item("cyber_pesquisas_google", registro, tid)
+        return registro
+
+
+GOOGLE_OSINT_PRESETS: list[dict[str, str]] = [
+    {
+        "id": "livre",
+        "nome": "🔎 Pesquisa Livre / Todos os Argumentos",
+        "descricao": "Combine livremente site:, inurl:, intitle:, intext:, filetype:, frase exata e exclusões (-).",
+    },
+    {
+        "id": "paginas_indexadas",
+        "nome": "🌐 Páginas Indexadas do Domínio",
+        "descricao": "Lista páginas públicas indexadas pelo Google para mapear a superfície web do sistema.",
+    },
+    {
+        "id": "subdominios",
+        "nome": "🧭 Descoberta de Subdomínios Indexados",
+        "descricao": "Busca subdomínios indexados (ex.: homolog, api, portal, dev) excluindo www.",
+    },
+    {
+        "id": "documentos_publicos",
+        "nome": "📄 Documentos Públicos (PDF/DOCX/XLSX/CSV)",
+        "descricao": "Audita documentos e planilhas expostos na busca para revisão de privacidade e LGPD.",
+    },
+    {
+        "id": "paineis_login",
+        "nome": "🔐 Painéis Admin, Login & Portais",
+        "descricao": "Identifica páginas de login, admin e dashboards indexados que deveriam estar restritos.",
+    },
+    {
+        "id": "diretorios_abertos",
+        "nome": "📂 Diretórios Abertos (Index Of)",
+        "descricao": "Detecta listagens abertas de diretórios web (`intitle:\"index of\"`).",
+    },
+    {
+        "id": "arquivos_config_backup",
+        "nome": "⚠️ Backups, Logs & Arquivos de Config",
+        "descricao": "Verifica exposição acidental de .env, .bak, .sql, .log, .conf ou .xml no índice público.",
+    },
+    {
+        "id": "apis_endpoints",
+        "nome": "⚡ APIs, Swagger & Endpoints Públicos",
+        "descricao": "Localiza rotas /api, Swagger, GraphQL e arquivos JSON indexados publicamente.",
+    },
+    {
+        "id": "erros_tecnologias",
+        "nome": "🐞 Erros de Servidor & Fingerprinting",
+        "descricao": "Procura stacktraces, avisos PHP/SQL e páginas de erro indexadas que vazam versões.",
+    },
+    {
+        "id": "reputacao_mencoes",
+        "nome": "📰 Reputação, Menções & Alertas Externos",
+        "descricao": "Busca menções externas ao domínio/link associadas a incidentes, CVEs ou phishing.",
+    },
+]
 
 
 AUTOMACAO_DEFESA_TIPOS: dict[str, str] = {

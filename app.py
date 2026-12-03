@@ -551,6 +551,28 @@ class CyberPurpleEmailSchema(BaseModel):
     conteudo_email: Optional[str] = ""
 
 
+class CyberPesquisaGoogleConfigSchema(BaseModel):
+    api_key: Optional[str] = ""
+    cx: Optional[str] = ""
+    limpar: bool = False
+
+
+class CyberPesquisaGoogleExecutarSchema(BaseModel):
+    preset: Optional[str] = "livre"
+    alvo: Optional[str] = ""
+    termo: Optional[str] = ""
+    frase_exata: Optional[str] = ""
+    inurl: Optional[str] = ""
+    intitle: Optional[str] = ""
+    intext: Optional[str] = ""
+    filetype: Optional[str] = ""
+    excluir: Optional[str] = ""
+    extra_raw: Optional[str] = ""
+    periodo: Optional[str] = ""
+    quantidade: int = 10
+    start: int = 1
+
+
 class CyberExecutarAuditoriaSchema(BaseModel):
     alvo: str
     tipo_auditoria: str = "web_tls"
@@ -3223,6 +3245,76 @@ def verificar_email_purple_api(
     except Exception:
         logger.exception("Erro ao verificar e-mail no Purple-Bot")
         raise HTTPException(status_code=500, detail="Erro ao verificar e-mail/domínio.")
+
+
+@app.get("/api/cyber/pesquisa/config")
+def obter_config_pesquisa_google_api(
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    return _get_security_ops_service().obter_config_pesquisa_google(current_user["tenant"])
+
+
+@app.put("/api/cyber/pesquisa/config")
+def salvar_config_pesquisa_google_api(
+    payload: CyberPesquisaGoogleConfigSchema,
+    current_user: dict[str, Any] = Depends(require_permission("gerenciar_auditoria_cyber")),
+):
+    try:
+        cfg = _get_security_ops_service().salvar_config_pesquisa_google(
+            tenant=current_user["tenant"],
+            api_key=payload.api_key or "",
+            cx=payload.cx or "",
+            limpar=payload.limpar,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **cfg}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao salvar configuração da Google Custom Search API")
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.post("/api/cyber/pesquisa/executar")
+def executar_pesquisa_google_api(
+    payload: CyberPesquisaGoogleExecutarSchema,
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    try:
+        res = _get_security_ops_service().executar_pesquisa_google(
+            tenant=current_user["tenant"],
+            preset=payload.preset or "livre",
+            alvo=payload.alvo or "",
+            termo=payload.termo or "",
+            frase_exata=payload.frase_exata or "",
+            inurl=payload.inurl or "",
+            intitle=payload.intitle or "",
+            intext=payload.intext or "",
+            filetype=payload.filetype or "",
+            excluir=payload.excluir or "",
+            extra_raw=payload.extra_raw or "",
+            periodo=payload.periodo or "",
+            quantidade=payload.quantidade,
+            start=payload.start,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, "pesquisa": res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao executar Search-Bot (Google Custom Search API)")
+        raise HTTPException(status_code=500, detail="Erro ao executar pesquisa Google OSINT.")
+
+
+@app.delete("/api/cyber/pesquisa/historico/{item_id}")
+def excluir_pesquisa_google_api(
+    item_id: str,
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    ok = _get_security_ops_service().excluir_pesquisa_google(current_user["tenant_id"], item_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Pesquisa não encontrada.")
+    return {"sucesso": True}
 
 
 @app.get("/api/cyber/automacoes")

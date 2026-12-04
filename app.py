@@ -552,6 +552,7 @@ class CyberPurpleEmailSchema(BaseModel):
 
 
 class CyberPesquisaGoogleConfigSchema(BaseModel):
+    provider: Optional[str] = "serper"
     api_key: Optional[str] = ""
     cx: Optional[str] = ""
     limpar: bool = False
@@ -3266,6 +3267,7 @@ def salvar_config_pesquisa_google_api(
             cx=payload.cx or "",
             limpar=payload.limpar,
             actor=current_user.get("nome") or current_user.get("email") or "",
+            provider=payload.provider or "serper",
         )
         return {"sucesso": True, **cfg}
     except ValueError as ve:

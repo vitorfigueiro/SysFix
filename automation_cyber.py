@@ -3376,20 +3376,28 @@ class AutomationCyberService:
         except Exception:
             saved = None
         if saved:
+            prov = str(saved.get("provider") or "google_cse").strip().lower()
+            if prov not in {"serper", "serpapi", "google_cse"}:
+                prov = "google_cse"
             s_key = str(saved.get("api_key") or "").strip()
             s_cx = str(saved.get("cx") or "").strip()
-            if s_key and s_cx:
-                return {"api_key": s_key, "cx": s_cx, "origem": "tenant", "configurado": True}
-        gov = (tenant or {}).get("cyber_governanca") or {}
-        t_key = str(gov.get("google_cse_api_key") or "").strip()
-        t_cx = str(gov.get("google_cse_cx") or "").strip()
-        if t_key and t_cx:
-            return {"api_key": t_key, "cx": t_cx, "origem": "tenant", "configurado": True}
+            if prov in {"serper", "serpapi"} and s_key:
+                return {"provider": prov, "api_key": s_key, "cx": "", "origem": "tenant", "configurado": True}
+            if prov == "google_cse" and s_key and s_cx:
+                return {"provider": "google_cse", "api_key": s_key, "cx": s_cx, "origem": "tenant", "configurado": True}
+
+        # Fallback para variáveis de ambiente (prioridade: Serper -> SerpAPI -> Google CSE)
+        serper_env = str(os.getenv("SERPER_API_KEY") or "").strip()
+        if serper_env:
+            return {"provider": "serper", "api_key": serper_env, "cx": "", "origem": "env", "configurado": True}
+        serpapi_env = str(os.getenv("SERPAPI_API_KEY") or "").strip()
+        if serpapi_env:
+            return {"provider": "serpapi", "api_key": serpapi_env, "cx": "", "origem": "env", "configurado": True}
         e_key = str(os.getenv("GOOGLE_CSE_API_KEY") or "").strip()
         e_cx = str(os.getenv("GOOGLE_CSE_CX") or "").strip()
         if e_key and e_cx:
-            return {"api_key": e_key, "cx": e_cx, "origem": "env", "configurado": True}
-        return {"api_key": "", "cx": "", "origem": "nao_configurado", "configurado": False}
+            return {"provider": "google_cse", "api_key": e_key, "cx": e_cx, "origem": "env", "configurado": True}
+        return {"provider": "serper", "api_key": "", "cx": "", "origem": "nao_configurado", "configurado": False}
 
     def salvar_config_pesquisa_google(
         self,
@@ -3398,23 +3406,27 @@ class AutomationCyberService:
         cx: str = "",
         limpar: bool = False,
         actor: str = "",
+        provider: str = "serper",
     ) -> dict[str, Any]:
         tid = str(tenant.get("id") or "default")
         if limpar:
             self.store.delete_item("cyber_google_config", "google_cse", tid)
             return self.obter_config_pesquisa_google(tenant)
+        prov = str(provider or "serper").strip().lower()
+        if prov not in {"serper", "serpapi", "google_cse"}:
+            raise ValueError("Provedor inválido. Use: serper, serpapi ou google_cse.")
         k = str(api_key or "").strip()
         c = str(cx or "").strip()
-        if not k or not c:
-            raise ValueError("Informe tanto a Google API Key quanto o Search Engine ID (CX).")
-        if len(k) < 12 or len(c) < 5:
-            raise ValueError("Chave de API ou Search Engine ID (CX) parece inválido.")
-        existente = self.store.get_item("cyber_google_config", "google_cse", tid)
+        if not k or len(k) < 10:
+            raise ValueError("Informe uma API Key válida.")
+        if prov == "google_cse" and (not c or len(c) < 5):
+            raise ValueError("Para Google Custom Search (Legado), informe também o Search Engine ID (CX).")
         payload_cfg = {
             "id": "google_cse",
             "tenant_id": tid,
-            "api_key": k[:200],
-            "cx": c[:120],
+            "provider": prov,
+            "api_key": k[:220],
+            "cx": c[:120] if prov == "google_cse" else "",
             "atualizado_em": _now_iso(),
             "atualizado_por": actor or "Admin",
         }
@@ -3438,8 +3450,15 @@ class AutomationCyberService:
         if creds["cx"]:
             c = creds["cx"]
             cx_preview = f"{c[:6]}…{c[-4:]}" if len(c) > 12 else c
+        prov_nomes = {
+            "serper": "Serper.dev (Google API)",
+            "serpapi": "SerpAPI (Google API)",
+            "google_cse": "Google Custom Search (Legado)",
+        }
         return {
             "configurado": creds["configurado"],
+            "provider": creds["provider"],
+            "provider_nome": prov_nomes.get(creds["provider"], creds["provider"]),
             "origem": creds["origem"],
             "api_key_preview": key_preview,
             "cx_preview": cx_preview,
@@ -3671,18 +3690,121 @@ class AutomationCyberService:
                     continue
 
         creds = self._resolver_credenciais_google_cse(tenant)
+        provider_ativo = creds.get("provider") or "serper"
         resultados: list[dict[str, Any]] = []
         total_estimado = 0
         tempo_busca_seg = 0.0
         modo = "google_api"
         aviso_api = ""
 
+        tbs_map = {"d1": "qdr:d", "w1": "qdr:w", "m1": "qdr:m", "m6": "qdr:m6", "y1": "qdr:y"}
+
         if not creds["configurado"]:
             modo = "construtor_assistido"
             aviso_api = (
-                "Google Custom Search API ainda não configurada. A query completa e os links oficiais foram montados abaixo; "
-                "configure sua API Key + Search Engine ID (CX) no painel acima para receber os resultados ao vivo direto dentro do SysFix."
+                "API de busca Google ainda não configurada. A query completa e os links oficiais foram montados abaixo; "
+                "clique em 'Configurar Google API' e cole sua chave do Serper.dev (2.500 buscas grátis) ou SerpAPI para receber os resultados ao vivo dentro do SysFix."
             )
+        elif provider_ativo == "serper":
+            t0 = time.monotonic()
+            page_num = max(1, ((start_safe - 1) // num_safe) + 1)
+            payload_serper: dict[str, Any] = {
+                "q": query_final,
+                "gl": "br",
+                "hl": "pt-br",
+                "num": num_safe,
+                "page": page_num,
+            }
+            if periodo_clean and periodo_clean in tbs_map:
+                payload_serper["tbs"] = tbs_map[periodo_clean]
+            req = urllib.request.Request(
+                "https://google.serper.dev/search",
+                data=json.dumps(payload_serper).encode("utf-8"),
+                method="POST",
+                headers={
+                    "X-API-KEY": creds["api_key"],
+                    "Content-Type": "application/json",
+                    "User-Agent": "SysFix-SearchBot-OSINT/2.9",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=14) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                tempo_busca_seg = round(time.monotonic() - t0, 3)
+                organic = body.get("organic") or []
+                total_estimado = len(organic)
+                for raw_item in organic:
+                    norm = {
+                        "title": raw_item.get("title") or "",
+                        "link": raw_item.get("link") or "",
+                        "displayLink": urllib.parse.urlparse(str(raw_item.get("link") or "")).hostname or "",
+                        "snippet": raw_item.get("snippet") or "",
+                        "mime": "",
+                        "fileFormat": "",
+                    }
+                    resultados.append(self._analisar_resultado_osint(norm, dominio))
+            except urllib.error.HTTPError as he:
+                err_txt = ""
+                try:
+                    err_json = json.loads(he.read().decode("utf-8", errors="replace"))
+                    err_txt = str(err_json.get("message") or err_json.get("error") or "")
+                except Exception:
+                    err_txt = str(he)
+                modo = "erro_api"
+                aviso_api = f"Serper.dev retornou HTTP {he.code}: {err_txt or 'verifique sua API Key e créditos.'}"
+            except Exception as exc:
+                modo = "erro_api"
+                aviso_api = f"Não foi possível conectar ao Serper.dev: {exc}"
+        elif provider_ativo == "serpapi":
+            t0 = time.monotonic()
+            params_sp: dict[str, Any] = {
+                "engine": "google",
+                "api_key": creds["api_key"],
+                "q": query_final,
+                "hl": "pt-br",
+                "gl": "br",
+                "num": num_safe,
+                "start": max(0, start_safe - 1),
+            }
+            if periodo_clean and periodo_clean in tbs_map:
+                params_sp["tbs"] = tbs_map[periodo_clean]
+            endpoint_sp = "https://serpapi.com/search.json?" + urllib.parse.urlencode(params_sp)
+            req = urllib.request.Request(
+                endpoint_sp,
+                headers={"User-Agent": "SysFix-SearchBot-OSINT/2.9", "Accept": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=16) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if body.get("error"):
+                    modo = "erro_api"
+                    aviso_api = f"SerpAPI retornou erro: {body.get('error')}"
+                else:
+                    info = body.get("search_information") or {}
+                    total_estimado = int(str(info.get("total_results") or "0").replace(".", "").replace(",", "") or 0)
+                    tempo_busca_seg = round(float(info.get("time_taken_displayed") or (time.monotonic() - t0)), 3)
+                    for raw_item in body.get("organic_results") or []:
+                        norm = {
+                            "title": raw_item.get("title") or "",
+                            "link": raw_item.get("link") or "",
+                            "displayLink": raw_item.get("displayed_link") or "",
+                            "snippet": raw_item.get("snippet") or "",
+                            "mime": "",
+                            "fileFormat": "",
+                        }
+                        resultados.append(self._analisar_resultado_osint(norm, dominio))
+            except urllib.error.HTTPError as he:
+                err_txt = ""
+                try:
+                    err_json = json.loads(he.read().decode("utf-8", errors="replace"))
+                    err_txt = str(err_json.get("error") or "")
+                except Exception:
+                    err_txt = str(he)
+                modo = "erro_api"
+                aviso_api = f"SerpAPI retornou HTTP {he.code}: {err_txt or 'verifique sua API Key.'}"
+            except Exception as exc:
+                modo = "erro_api"
+                aviso_api = f"Não foi possível conectar à SerpAPI: {exc}"
         else:
             params: dict[str, Any] = {
                 "key": creds["api_key"],
@@ -3697,7 +3819,7 @@ class AutomationCyberService:
             endpoint = "https://www.googleapis.com/customsearch/v1?" + urllib.parse.urlencode(params)
             req = urllib.request.Request(
                 endpoint,
-                headers={"User-Agent": "SysFix-SearchBot-OSINT/2.8", "Accept": "application/json"},
+                headers={"User-Agent": "SysFix-SearchBot-OSINT/2.9", "Accept": "application/json"},
             )
             try:
                 with urllib.request.urlopen(req, timeout=12) as resp:

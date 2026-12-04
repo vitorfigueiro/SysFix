@@ -2252,6 +2252,35 @@ let searchBotResultadoAtual = null;
 function alternarPainelConfigGoogleApi() {
   const el = document.getElementById('painelConfigGoogleApi');
   if (el) el.classList.toggle('hidden');
+  alternarProvedorSearchBot();
+}
+
+function alternarProvedorSearchBot() {
+  const prov = document.getElementById('sb_cfg_provider')?.value || 'serper';
+  const cxBox = document.getElementById('sb_cfg_cx_box');
+  const guia = document.getElementById('sb_cfg_guia');
+  if (cxBox) cxBox.classList.toggle('hidden', prov !== 'google_cse');
+  if (!guia) return;
+  if (prov === 'serper') {
+    guia.innerHTML = `
+      <div class="font-bold text-slate-800 dark:text-white">⚡ Como ativar com Serper.dev em 30 segundos (Recomendado — 2.500 buscas Google grátis, sem cartão):</div>
+      <div>1. Crie sua conta gratuita em <a href="https://serper.dev/" target="_blank" rel="noopener" class="text-cyan-700 dark:text-cyan-300 underline font-semibold">serper.dev</a> (pode entrar com sua conta Google).</div>
+      <div>2. No painel do Serper, clique em <strong>API Key</strong> e copie a chave.</div>
+      <div>3. Cole no campo <strong>API Key</strong> acima e clique em <strong>💾 Salvar</strong> (ou defina <code>SERPER_API_KEY</code> no servidor).</div>
+    `;
+  } else if (prov === 'serpapi') {
+    guia.innerHTML = `
+      <div class="font-bold text-slate-800 dark:text-white">🔎 Como ativar com SerpAPI (Google Search oficial):</div>
+      <div>1. Crie sua conta gratuita em <a href="https://serpapi.com/" target="_blank" rel="noopener" class="text-cyan-700 dark:text-cyan-300 underline font-semibold">serpapi.com</a>.</div>
+      <div>2. Copie sua <strong>Private API Key</strong> no Dashboard da SerpAPI.</div>
+      <div>3. Cole no campo <strong>API Key</strong> acima e clique em <strong>💾 Salvar</strong> (ou defina <code>SERPAPI_API_KEY</code> no servidor).</div>
+    `;
+  } else {
+    guia.innerHTML = `
+      <div class="font-bold text-slate-800 dark:text-white">🌐 Google Custom Search JSON API (somente projetos Google Cloud legados):</div>
+      <div>Informe sua <strong>API Key</strong> e o <strong>Search Engine ID (CX)</strong>. Nota: projetos novos do Google Cloud não têm mais acesso a esta API legada — prefira <strong>Serper.dev</strong> ou <strong>SerpAPI</strong>.</div>
+    `;
+  }
 }
 
 async function carregarSearchBotConfig() {
@@ -2261,9 +2290,15 @@ async function carregarSearchBotConfig() {
     const data = await res.json();
     const badge = document.getElementById('badgeGoogleApiStatus');
     const info = document.getElementById('infoOrigemGoogleApi');
+    const provSel = document.getElementById('sb_cfg_provider');
+    if (provSel && data.provider) {
+      provSel.value = data.provider;
+      alternarProvedorSearchBot();
+    }
     if (badge) {
       if (data.configurado) {
-        badge.textContent = data.origem === 'env' ? '🟢 Google API Ativa (Servidor)' : '🟢 Google API Conectada';
+        const nomeProv = data.provider_nome || 'Google API';
+        badge.textContent = data.origem === 'env' ? `🟢 ${nomeProv} (Servidor)` : `🟢 ${nomeProv} Conectada`;
         badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
       } else {
         badge.textContent = '🟡 API não configurada (Modo Construtor)';
@@ -2272,9 +2307,10 @@ async function carregarSearchBotConfig() {
     }
     if (info) {
       if (data.configurado) {
-        info.textContent = `Integração ativa (${data.origem === 'env' ? 'Variáveis de ambiente' : 'Configuração da empresa'}) • Chave: ${data.api_key_preview || '****'} • CX: ${data.cx_preview || '****'}.`;
+        const cxTxt = data.cx_preview ? ` • CX: ${data.cx_preview}` : '';
+        info.textContent = `Ativo: ${data.provider_nome || data.provider} (${data.origem === 'env' ? 'Variável de ambiente' : 'Configuração da empresa'}) • Chave: ${data.api_key_preview || '****'}${cxTxt}.`;
       } else {
-        info.textContent = 'Configure sua API Key e o Search Engine ID (CX) para executar buscas ao vivo (100 consultas/dia gratuitas pelo Google).';
+        info.textContent = 'Escolha Serper.dev (recomendado, 2.500 buscas Google grátis), SerpAPI ou Google Custom Search (Legado).';
       }
     }
     searchBotHistoricoCache = Array.isArray(data.historico) ? data.historico : [];
@@ -2286,23 +2322,28 @@ async function carregarSearchBotConfig() {
 }
 
 async function salvarConfigGoogleApi(limpar = false) {
+  const provider = document.getElementById('sb_cfg_provider')?.value || 'serper';
   const apiKey = document.getElementById('sb_cfg_api_key')?.value?.trim() || '';
   const cx = document.getElementById('sb_cfg_cx')?.value?.trim() || '';
-  if (!limpar && (!apiKey || !cx)) {
-    mostrarToast('Informe a Google API Key e o Search Engine ID (CX).', 'erro');
+  if (!limpar && !apiKey) {
+    mostrarToast('Informe a API Key do provedor selecionado.', 'erro');
+    return;
+  }
+  if (!limpar && provider === 'google_cse' && !cx) {
+    mostrarToast('Para Google Custom Search (Legado), informe também o Search Engine ID (CX).', 'erro');
     return;
   }
   const res = await apiFetch('/cyber/pesquisa/config', {
     method: 'PUT',
-    body: JSON.stringify({ api_key: apiKey, cx, limpar }),
+    body: JSON.stringify({ provider, api_key: apiKey, cx, limpar }),
   });
   if (!res.ok) {
-    mostrarToast(await extrairErroResposta(res, 'Erro ao salvar configuração da Google API.'), 'erro');
+    mostrarToast(await extrairErroResposta(res, 'Erro ao salvar configuração da API de busca.'), 'erro');
     return;
   }
   if (document.getElementById('sb_cfg_api_key')) document.getElementById('sb_cfg_api_key').value = '';
   if (document.getElementById('sb_cfg_cx')) document.getElementById('sb_cfg_cx').value = '';
-  mostrarToast(limpar ? 'Credenciais Google API removidas.' : 'Google Custom Search API configurada com sucesso!', 'sucesso');
+  mostrarToast(limpar ? 'Credenciais removidas.' : 'API de busca conectada com sucesso!', 'sucesso');
   await carregarSearchBotConfig();
 }
 

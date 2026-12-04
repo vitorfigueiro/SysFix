@@ -2440,6 +2440,7 @@ async function executarSearchBotGoogle(event, start = 1) {
       pesquisa.modo === 'erro_api' ? 'erro' : 'sucesso'
     );
   } catch (e) {
+    console.error('Erro no Search-Bot:', e);
     mostrarToast('Falha de comunicação ao executar Search-Bot.', 'erro');
   } finally {
     renderizarCyberBotsDock(false);
@@ -2471,11 +2472,11 @@ function renderizarHistoricoSearchBot() {
   listEl.innerHTML = searchBotHistoricoCache.map((h, idx) => `
     <div class="p-2.5 rounded-xl bg-violet-50/60 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800 hover:border-cyan-400 transition-all cursor-pointer flex items-start justify-between gap-2" onclick="abrirPesquisaHistoricoSearchBot(${idx})">
       <div class="min-w-0">
-        <div class="font-bold text-[11px] text-slate-800 dark:text-white truncate">${escaparHtml(h.alvo || h.query)}</div>
-        <div class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300 truncate">${escaparHtml(h.query)}</div>
-        <div class="text-[10px] text-slate-500 mt-0.5">${h.quantidade_retornada || 0} item(ns) • Exposição: <b>${escaparHtml(h.nivel_exposicao || 'Baixo')}</b></div>
+        <div class="font-bold text-[11px] text-slate-800 dark:text-white truncate">${escapeHtml(h.alvo || h.query)}</div>
+        <div class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300 truncate">${escapeHtml(h.query)}</div>
+        <div class="text-[10px] text-slate-500 mt-0.5">${h.quantidade_retornada || 0} item(ns) • Exposição: <b>${escapeHtml(h.nivel_exposicao || 'Baixo')}</b></div>
       </div>
-      <button type="button" onclick="event.stopPropagation(); excluirHistoricoSearchBot('${escaparHtml(h.id)}')" class="text-rose-500 hover:text-rose-700 text-xs font-bold shrink-0" title="Excluir">✕</button>
+      <button type="button" onclick="event.stopPropagation(); excluirHistoricoSearchBot('${escapeHtml(h.id)}')" class="text-rose-500 hover:text-rose-700 text-xs font-bold shrink-0" title="Excluir">✕</button>
     </div>
   `).join('');
 }
@@ -2514,7 +2515,7 @@ function renderizarResultadoSearchBot(p) {
   const avisoHtml = p.aviso_api ? `
     <div class="p-3 rounded-xl ${p.modo === 'erro_api' ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200' : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'} border text-xs">
       <div class="font-bold mb-1">${p.modo === 'erro_api' ? '⚠️ Atenção na chamada da Google API' : 'ℹ️ Modo Construtor Assistido (Google API pendente)'}</div>
-      <div>${escaparHtml(p.aviso_api)}</div>
+      <div>${escapeHtml(p.aviso_api)}</div>
     </div>
   ` : '';
 
@@ -2523,22 +2524,22 @@ function renderizarResultadoSearchBot(p) {
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(r.severidade)}">${escaparHtml(r.severidade)}</span>
-            <span class="text-[10px] font-bold text-cyan-700 dark:text-cyan-300">${escaparHtml(r.categoria || 'Indexado')}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(r.severidade)}">${escapeHtml(r.severidade)}</span>
+            <span class="text-[10px] font-bold text-cyan-700 dark:text-cyan-300">${escapeHtml(r.categoria || 'Indexado')}</span>
           </div>
-          <a href="${escaparHtml(r.link)}" target="_blank" rel="noopener noreferrer" class="block text-xs font-extrabold text-violet-700 dark:text-violet-300 hover:underline mt-1 break-all">
-            ${escaparHtml(r.titulo || r.link)}
+          <a href="${escapeHtml(r.link)}" target="_blank" rel="noopener noreferrer" class="block text-xs font-extrabold text-violet-700 dark:text-violet-300 hover:underline mt-1 break-all">
+            ${escapeHtml(r.titulo || r.link)}
           </a>
-          <div class="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono break-all">${escaparHtml(r.link)}</div>
+          <div class="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono break-all">${escapeHtml(r.link)}</div>
         </div>
         <button type="button" onclick="registrarAchadoDeSearchBot(${i})" class="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 text-[10px] font-bold border border-rose-200 dark:border-rose-800 shrink-0">
           + Registrar Achado
         </button>
       </div>
-      ${r.snippet ? `<p class="text-[11px] text-slate-600 dark:text-violet-200/90">${escaparHtml(r.snippet)}</p>` : ''}
+      ${r.snippet ? `<p class="text-[11px] text-slate-600 dark:text-violet-200/90">${escapeHtml(r.snippet)}</p>` : ''}
       <div class="pt-1.5 border-t border-violet-100 dark:border-violet-900/60 text-[10px] text-slate-500 dark:text-violet-300/80 space-y-0.5">
-        <div><strong>Diagnóstico:</strong> ${escaparHtml(r.diagnostico || '')}</div>
-        <div><strong>Mitigação:</strong> ${escaparHtml(r.recomendacao || '')}</div>
+        <div><strong>Diagnóstico:</strong> ${escapeHtml(r.diagnostico || '')}</div>
+        <div><strong>Mitigação:</strong> ${escapeHtml(r.recomendacao || '')}</div>
       </div>
     </div>
   `).join('') : (p.modo === 'google_api' ? `
@@ -2549,17 +2550,17 @@ function renderizarResultadoSearchBot(p) {
 
   const sugestoesHtml = sugestoes.length ? `
     <div class="pt-3 border-t border-violet-100 dark:border-violet-900/60 space-y-2 text-left">
-      <div class="text-[11px] font-extrabold text-slate-700 dark:text-violet-200">⚡ Auditorias Google Recomendadas para <code>${escaparHtml(p.alvo)}</code></div>
+      <div class="text-[11px] font-extrabold text-slate-700 dark:text-violet-200">⚡ Auditorias Google Recomendadas para <code>${escapeHtml(p.alvo)}</code></div>
       <div class="grid sm:grid-cols-2 gap-2">
         ${sugestoes.map(s => `
           <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800 flex items-center justify-between gap-2">
             <div class="min-w-0">
-              <div class="text-[11px] font-bold text-slate-800 dark:text-white truncate">${escaparHtml(s.nome)}</div>
-              <div class="text-[10px] font-mono text-slate-500 truncate">${escaparHtml(s.query)}</div>
+              <div class="text-[11px] font-bold text-slate-800 dark:text-white truncate">${escapeHtml(s.nome)}</div>
+              <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(s.query)}</div>
             </div>
             <div class="flex items-center gap-1 shrink-0">
-              <button type="button" onclick="aplicarPresetSugeridoSearchBot('${escaparHtml(s.id)}', '${escaparHtml(p.alvo)}')" class="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10px] font-bold">API</button>
-              <a href="${escaparHtml(s.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded-lg bg-white dark:bg-[#141024] border border-violet-200 dark:border-violet-700 text-[10px] font-bold text-violet-700 dark:text-violet-200">↗</a>
+              <button type="button" onclick="aplicarPresetSugeridoSearchBot('${escapeHtml(s.id)}', '${escapeHtml(p.alvo)}')" class="px-2 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10px] font-bold">API</button>
+              <a href="${escapeHtml(s.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2 py-1 rounded-lg bg-white dark:bg-[#141024] border border-violet-200 dark:border-violet-700 text-[10px] font-bold text-violet-700 dark:text-violet-200">↗</a>
             </div>
           </div>
         `).join('')}
@@ -2572,10 +2573,10 @@ function renderizarResultadoSearchBot(p) {
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
       <div>
         <div class="text-xs font-extrabold text-slate-900 dark:text-white">Resultado da Pesquisa Google OSINT</div>
-        <div class="text-[11px] font-mono text-cyan-700 dark:text-cyan-300 break-all mt-0.5">${escaparHtml(p.query)}</div>
+        <div class="text-[11px] font-mono text-cyan-700 dark:text-cyan-300 break-all mt-0.5">${escapeHtml(p.query)}</div>
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
-        <a href="${escaparHtml(p.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold">
+        <a href="${escapeHtml(p.google_url)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold">
           🔎 Abrir no Google ↗
         </a>
         <button type="button" onclick="exportarRelatorioSearchBot('txt')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] hover:bg-slate-200 text-slate-700 dark:text-violet-200 text-[11px] font-bold">
@@ -2598,7 +2599,7 @@ function renderizarResultadoSearchBot(p) {
       </div>
       <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
         <div class="text-[10px] text-slate-500 font-bold uppercase">Exposição</div>
-        <div class="text-base font-extrabold ${p.nivel_exposicao === 'Crítico' || p.nivel_exposicao === 'Alto' ? 'text-rose-600' : 'text-emerald-600'}">${escaparHtml(p.nivel_exposicao || 'Baixo')}</div>
+        <div class="text-base font-extrabold ${p.nivel_exposicao === 'Crítico' || p.nivel_exposicao === 'Alto' ? 'text-rose-600' : 'text-emerald-600'}">${escapeHtml(p.nivel_exposicao || 'Baixo')}</div>
       </div>
       <div class="p-2.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
         <div class="text-[10px] text-slate-500 font-bold uppercase">Tempo API</div>

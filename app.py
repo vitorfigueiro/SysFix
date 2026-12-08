@@ -583,6 +583,16 @@ class CyberHibpVerificarSchema(BaseModel):
     consulta: str
 
 
+class CyberHunterConfigSchema(BaseModel):
+    api_key: Optional[str] = ""
+    limpar: bool = False
+
+
+class CyberOsintDominioSchema(BaseModel):
+    dominio: str
+    usar_hunter: bool = True
+
+
 class CyberExecutarAuditoriaSchema(BaseModel):
     alvo: str
     tipo_auditoria: str = "web_tls"
@@ -3384,6 +3394,53 @@ def verificar_email_vazamentos_hibp_api(
     except Exception:
         logger.exception("Erro ao verificar e-mail/domínio/vazamentos (HIBP)")
         raise HTTPException(status_code=500, detail="Erro ao consultar e-mail e vazamentos.")
+
+
+@app.get("/api/cyber/osint/hunter/config")
+def obter_config_hunter_api(
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    return _get_security_ops_service().obter_config_hunter(current_user["tenant"])
+
+
+@app.put("/api/cyber/osint/hunter/config")
+def salvar_config_hunter_api(
+    payload: CyberHunterConfigSchema,
+    current_user: dict[str, Any] = Depends(require_permission("gerenciar_auditoria_cyber")),
+):
+    try:
+        cfg = _get_security_ops_service().salvar_config_hunter(
+            tenant=current_user["tenant"],
+            api_key=payload.api_key or "",
+            limpar=payload.limpar,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **cfg}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao salvar configuração da API Hunter.io")
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.post("/api/cyber/osint/dominio")
+def executar_osint_dominio_harvester_api(
+    payload: CyberOsintDominioSchema,
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    try:
+        res = _get_security_ops_service().executar_osint_dominio_harvester(
+            tenant=current_user["tenant"],
+            dominio_raw=payload.dominio,
+            usar_hunter=payload.usar_hunter,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao executar OSINT passivo de domínio (Harvester + Hunter.io)")
+        raise HTTPException(status_code=500, detail="Erro ao executar OSINT de domínio.")
 
 
 @app.get("/api/cyber/automacoes")

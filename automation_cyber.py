@@ -4234,9 +4234,66 @@ class AutomationCyberService:
                     status_hibp_conta = "erro"
                     aviso_hibp = f"Falha ao conectar à API HIBP: {exc}"
 
+        # 3. Se for e-mail: consulta gratuita XposedOrNot (metadados públicos de incidentes) + Hunter.io Email Verifier (se configurado)
+        xposedornot_breaches: list[str] = []
+        xposedornot_status = "nao_aplicavel"
+        hunter_verifier: dict[str, Any] | None = None
+
+        if eh_email:
+            # 3a. XposedOrNot API v1 (público e gratuito, retorna apenas nomes de incidentes)
+            try:
+                xon_url = "https://api.xposedornot.com/v1/check-email/" + urllib.parse.quote(alvo_raw.lower(), safe="")
+                req_xon = urllib.request.Request(
+                    xon_url,
+                    headers={"User-Agent": "SysFix-BreachMonitor/2.9", "Accept": "application/json"},
+                )
+                with urllib.request.urlopen(req_xon, timeout=10) as resp_xon:
+                    xon_body = json.loads(resp_xon.read().decode("utf-8", errors="replace"))
+                breaches_field = xon_body.get("breaches")
+                if isinstance(breaches_field, list) and breaches_field:
+                    first_el = breaches_field[0]
+                    if isinstance(first_el, list):
+                        xposedornot_breaches = [str(x) for x in first_el if x][:40]
+                    else:
+                        xposedornot_breaches = [str(x) for x in breaches_field if x][:40]
+                    xposedornot_status = "vazado" if xposedornot_breaches else "limpo"
+                else:
+                    xposedornot_status = "limpo"
+            except urllib.error.HTTPError as he_xon:
+                xposedornot_status = "limpo" if he_xon.code == 404 else f"http_{he_xon.code}"
+            except Exception:
+                xposedornot_status = "indisponivel"
+
+            # 3b. Hunter.io Email Verifier (se configurado)
+            creds_hunter = self._resolver_hunter_api_key(tenant)
+            if creds_hunter["configurado"]:
+                try:
+                    hv_url = "https://api.hunter.io/v2/email-verifier?" + urllib.parse.urlencode(
+                        {"email": alvo_raw.lower(), "api_key": creds_hunter["api_key"]}
+                    )
+                    req_hv = urllib.request.Request(
+                        hv_url,
+                        headers={"User-Agent": "SysFix-EmailVerifier/2.9", "Accept": "application/json"},
+                    )
+                    with urllib.request.urlopen(req_hv, timeout=12) as resp_hv:
+                        hv_body = json.loads(resp_hv.read().decode("utf-8", errors="replace"))
+                    hd = hv_body.get("data") or {}
+                    hunter_verifier = {
+                        "status": str(hd.get("status") or ""),
+                        "result": str(hd.get("result") or ""),
+                        "score": int(hd.get("score") or 0),
+                        "smtp_check": bool(hd.get("smtp_check")),
+                        "mx_records": bool(hd.get("mx_records")),
+                        "webmail": bool(hd.get("webmail")),
+                        "disposable": bool(hd.get("disposable")),
+                        "accept_all": bool(hd.get("accept_all")),
+                    }
+                except Exception as exc_hv:
+                    hunter_verifier = {"erro": str(exc_hv)}
+
         todos_vazamentos = vazamentos_conta_email or vazamentos_dominio_empresa
         nivel_risco = "Baixo"
-        if vazamentos_conta_email:
+        if vazamentos_conta_email or xposedornot_breaches:
             nivel_risco = "Crítico"
         elif vazamentos_dominio_empresa:
             nivel_risco = "Alto"
@@ -4244,7 +4301,7 @@ class AutomationCyberService:
             nivel_risco = "Médio"
 
         recomendacoes: list[str] = []
-        if vazamentos_conta_email or vazamentos_dominio_empresa:
+        if vazamentos_conta_email or vazamentos_dominio_empresa or xposedornot_breaches:
             recomendacoes.append("Altere imediatamente senhas associadas a este e-mail/domínio e nunca reutilize a mesma senha em serviços diferentes.")
             recomendacoes.append("Ative autenticação em dois fatores (2FA / TOTP) em todas as contas corporativas afetadas.")
             recomendacoes.append("Avalie comunicação preventiva aos colaboradores contra phishing direcionado usando os dados expostos (LGPD).")
@@ -4264,8 +4321,212 @@ class AutomationCyberService:
             "hibp_url": f"https://haveibeenpwned.com/account/{urllib.parse.quote(alvo_raw)}" if eh_email else "https://haveibeenpwned.com/PwnedWebsites",
             "vazamentos_conta_email": vazamentos_conta_email,
             "vazamentos_dominio_empresa": vazamentos_dominio_empresa,
-            "total_vazamentos": len(todos_vazamentos),
+            "xposedornot_status": xposedornot_status,
+            "xposedornot_breaches": xposedornot_breaches,
+            "hunter_verifier": hunter_verifier,
+            "total_vazamentos": len(todos_vazamentos) + (len(xposedornot_breaches) if not vazamentos_conta_email else 0),
             "nivel_risco": nivel_risco,
+            "recomendacoes": recomendacoes,
+        }
+
+    # ==========================================================================
+    # OSINT PASSIVO DE DOMÍNIO (ESTILO THEHARVESTER: CRT.SH + DNS + HUNTER.IO)
+    # ==========================================================================
+
+    def _resolver_hunter_api_key(self, tenant: dict[str, Any] | None) -> dict[str, Any]:
+        tid = str((tenant or {}).get("id") or "default")
+        try:
+            saved = self.store.get_item("cyber_google_config", "hunter_config", tid)
+        except Exception:
+            saved = None
+        if saved and str(saved.get("api_key") or "").strip():
+            return {"api_key": str(saved["api_key"]).strip(), "origem": "tenant", "configurado": True}
+        env_k = str(os.getenv("HUNTER_API_KEY") or "").strip()
+        if env_k:
+            return {"api_key": env_k, "origem": "env", "configurado": True}
+        return {"api_key": "", "origem": "nao_configurado", "configurado": False}
+
+    def obter_config_hunter(self, tenant: dict[str, Any]) -> dict[str, Any]:
+        creds = self._resolver_hunter_api_key(tenant)
+        k = creds["api_key"]
+        preview = f"{k[:6]}…{k[-4:]}" if len(k) > 12 else ("****" if k else "")
+        return {
+            "configurado": creds["configurado"],
+            "origem": creds["origem"],
+            "api_key_preview": preview,
+        }
+
+    def salvar_config_hunter(
+        self,
+        tenant: dict[str, Any],
+        api_key: str = "",
+        limpar: bool = False,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        tid = str(tenant.get("id") or "default")
+        if limpar:
+            self.store.delete_item("cyber_google_config", "hunter_config", tid)
+            return self.obter_config_hunter(tenant)
+        k = str(api_key or "").strip()
+        if len(k) < 12:
+            raise ValueError("Informe uma Hunter.io API Key válida (obtida em hunter.io/api-keys).")
+        self.store.upsert_item(
+            "cyber_google_config",
+            {
+                "id": "hunter_config",
+                "tenant_id": tid,
+                "api_key": k[:220],
+                "atualizado_em": _now_iso(),
+                "atualizado_por": actor or "Admin",
+            },
+            tid,
+        )
+        return self.obter_config_hunter(tenant)
+
+    def executar_osint_dominio_harvester(
+        self,
+        tenant: dict[str, Any],
+        dominio_raw: str,
+        usar_hunter: bool = True,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """OSINT passivo defensivo inspirado no theHarvester: Certificate Transparency (crt.sh), DNS completo e Hunter.io Domain Search."""
+        dominio = self._extrair_dominio_osint(dominio_raw)
+        if not dominio or "." not in dominio or dominio.startswith("*"):
+            raise ValueError("Informe um domínio válido (ex: empresa.com.br).")
+        if dominio.startswith("www."):
+            dominio = dominio[4:]
+
+        # 1. DNS Completo em paralelo (A, AAAA, MX, NS, TXT, SOA)
+        dns_tipos = ("A", "AAAA", "MX", "NS", "TXT", "SOA")
+        dns_res: dict[str, list[str]] = {t: [] for t in dns_tipos}
+
+        def _fetch_dns(tp: str) -> tuple[str, list[str]]:
+            ans = self._consultar_dns_doh(dominio, tp)
+            return tp, [str(a.get("data") or "").strip().strip('"') for a in ans if a.get("data")][:15]
+
+        # 2. Certificate Transparency (crt.sh) — subdomínios públicos passivos
+        def _fetch_crtsh() -> tuple[list[str], str]:
+            url_crt = f"https://crt.sh/?q=%25.{urllib.parse.quote(dominio)}&output=json"
+            req_crt = urllib.request.Request(
+                url_crt,
+                headers={"User-Agent": "SysFix-OSINT-Harvester/2.9", "Accept": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req_crt, timeout=14) as resp:
+                    raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+                subs: set[str] = set()
+                if isinstance(raw, list):
+                    for entry in raw[:500]:
+                        nv = str(entry.get("name_value") or "")
+                        for line in nv.splitlines():
+                            h = line.strip().lower().lstrip("*.")
+                            if h and (h == dominio or h.endswith("." + dominio)) and re.match(r"^[a-z0-9.\-]+$", h):
+                                subs.add(h)
+                return sorted(subs)[:100], "ok"
+            except Exception as exc_crt:
+                return [], f"Indisponível no momento ({exc_crt})"
+
+        # 3. Hunter.io Domain Search (quando configurado)
+        creds_hunter = self._resolver_hunter_api_key(tenant)
+
+        def _fetch_hunter() -> dict[str, Any]:
+            if not usar_hunter or not creds_hunter["configurado"]:
+                return {"ativo": False, "motivo": "Configure sua Hunter.io API Key (plano gratuito: 25 buscas/mês em hunter.io) para listar e-mails corporativos públicos e padrão da empresa."}
+            url_h = "https://api.hunter.io/v2/domain-search?" + urllib.parse.urlencode(
+                {"domain": dominio, "api_key": creds_hunter["api_key"], "limit": 20}
+            )
+            req_h = urllib.request.Request(
+                url_h,
+                headers={"User-Agent": "SysFix-OSINT-Harvester/2.9", "Accept": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req_h, timeout=14) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                hd = body.get("data") or {}
+                emails_out = []
+                for em in (hd.get("emails") or [])[:20]:
+                    emails_out.append({
+                        "email": str(em.get("value") or ""),
+                        "tipo": str(em.get("type") or ""),
+                        "confianca": int(em.get("confidence") or 0),
+                        "nome": f"{em.get('first_name') or ''} {em.get('last_name') or ''}".strip(),
+                        "cargo": str(em.get("position") or ""),
+                        "departamento": str(em.get("department") or ""),
+                        "fontes": len(em.get("sources") or []),
+                    })
+                return {
+                    "ativo": True,
+                    "organizacao": str(hd.get("organization") or ""),
+                    "padrao_email": str(hd.get("pattern") or ""),
+                    "pais": str(hd.get("country") or ""),
+                    "total_encontrados": int((body.get("meta") or {}).get("results") or len(emails_out)),
+                    "emails": emails_out,
+                }
+            except urllib.error.HTTPError as he_h:
+                return {"ativo": False, "erro": f"Hunter.io retornou HTTP {he_h.code}. Verifique sua API Key ou cota mensal."}
+            except Exception as exc_h:
+                return {"ativo": False, "erro": f"Falha ao consultar Hunter.io: {exc_h}"}
+
+        subdominios: list[str] = []
+        crt_status = "ok"
+        hunter_data: dict[str, Any] = {}
+        dmarc_records: list[str] = []
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs_dns = [pool.submit(_fetch_dns, t) for t in dns_tipos]
+            fut_dmarc = pool.submit(lambda: [str(a.get("data") or "").strip().strip('"') for a in self._consultar_dns_doh(f"_dmarc.{dominio}", "TXT") if a.get("data")])
+            fut_crt = pool.submit(_fetch_crtsh)
+            fut_hunter = pool.submit(_fetch_hunter)
+
+            for f in futs_dns:
+                tp, vals = f.result()
+                dns_res[tp] = vals
+            dmarc_records = fut_dmarc.result()
+            subdominios, crt_status = fut_crt.result()
+            hunter_data = fut_hunter.result()
+
+        spf_ok = any("v=spf1" in t.lower() for t in dns_res["TXT"])
+        dmarc_ok = any("v=dmarc1" in t.lower() for t in dmarc_records)
+
+        # Cruza também vazamentos públicos do domínio no HIBP
+        feed = self.obter_feed_vazamentos_hibp(forcar=False, filtro=dominio, limite=10)
+        vazamentos_dom = [
+            b for b in (feed.get("itens") or [])
+            if b.get("dominio") and (b["dominio"] == dominio or dominio.endswith("." + b["dominio"]))
+        ]
+
+        recomendacoes: list[str] = []
+        if len(subdominios) > 10:
+            recomendacoes.append(f"Foram encontrados {len(subdominios)} subdomínios em certificados públicos (crt.sh). Revise ambientes de homologação/teste para evitar exposição indevida.")
+        if not spf_ok or not dmarc_ok:
+            recomendacoes.append("Configure registros SPF e DMARC (`p=quarantine` ou `p=reject`) para impedir spoofing de e-mails usando seu domínio.")
+        if hunter_data.get("emails"):
+            recomendacoes.append(f"Hunter.io identificou {len(hunter_data['emails'])} e-mail(s) corporativo(s) público(s) (padrão: {hunter_data.get('padrao_email') or 'N/A'}). Reforce treinamento anti-phishing e 2FA nessas contas.")
+        if vazamentos_dom:
+            recomendacoes.append(f"Atenção: {len(vazamentos_dom)} incidente(s) de vazamento associado(s) ao domínio no HIBP. Audite senhas e acessos imediatamente.")
+        if not recomendacoes:
+            recomendacoes.append("Superfície pública mapeada sem alertas críticos imediatos. Mantenha monitoramento periódico de subdomínios e DNS.")
+
+        return {
+            "dominio": dominio,
+            "coletado_em": _now_iso(),
+            "actor": actor or "Operador",
+            "fontes_utilizadas": [
+                "Certificate Transparency (crt.sh)",
+                "DNS-over-HTTPS (A, AAAA, MX, NS, TXT, SOA, DMARC)",
+                "Have I Been Pwned (Base Pública)",
+                "Hunter.io API v2" if hunter_data.get("ativo") else "Hunter.io (Opcional — Não configurado)",
+            ],
+            "subdominios": subdominios,
+            "total_subdominios": len(subdominios),
+            "crt_status": crt_status,
+            "dns": dns_res,
+            "dmarc": dmarc_records,
+            "spf_ativo": spf_ok,
+            "dmarc_ativo": dmarc_ok,
+            "hunter": hunter_data,
+            "vazamentos_hibp": vazamentos_dom,
             "recomendacoes": recomendacoes,
         }
 

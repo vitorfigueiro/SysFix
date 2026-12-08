@@ -2741,7 +2741,7 @@ let hibpResultadoAtual = null;
 let hibpFeedCacheJs = [];
 
 function alternarModoSearchBot(modo) {
-  const modos = ['google', 'email', 'feed'];
+  const modos = ['google', 'osint', 'email', 'feed'];
   const actCls = 'px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-600 text-white';
   const inactCls = 'px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200';
   modos.forEach(m => {
@@ -2754,6 +2754,8 @@ function alternarModoSearchBot(modo) {
     carregarConfigHibp();
   } else if (modo === 'feed') {
     carregarFeedVazamentosHibp(false);
+  } else if (modo === 'osint') {
+    carregarConfigHunter();
   }
 }
 
@@ -2936,6 +2938,33 @@ function renderizarResultadoHibp(d) {
       </div>
     ` : ''}
 
+    ${d.hunter_verifier && !d.hunter_verifier.erro ? `
+      <div class="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-[#17142C] border border-indigo-200 dark:border-indigo-800 space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-extrabold text-indigo-900 dark:text-indigo-200">🎯 Hunter.io Email Verifier</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">Score: ${Number(d.hunter_verifier.score || 0)}/100 • ${escapeHtml(d.hunter_verifier.status || d.hunter_verifier.result || '')}</span>
+        </div>
+        <div class="text-[11px] text-slate-600 dark:text-violet-200">
+          SMTP Ativo: <b>${d.hunter_verifier.smtp_check ? '✅ Sim' : '⚠️ Não'}</b> • MX: <b>${d.hunter_verifier.mx_records ? '✅ Sim' : '❌ Não'}</b> • Webmail: <b>${d.hunter_verifier.webmail ? 'Sim' : 'Corporativo'}</b> • Accept-All: <b>${d.hunter_verifier.accept_all ? 'Sim' : 'Não'}</b>
+        </div>
+      </div>
+    ` : ''}
+
+    ${Array.isArray(d.xposedornot_breaches) && d.xposedornot_breaches.length ? `
+      <div class="p-3.5 rounded-xl bg-rose-50/70 dark:bg-[#221226] border border-rose-200 dark:border-rose-800 space-y-2">
+        <div class="text-xs font-extrabold text-rose-800 dark:text-rose-200">
+          🚨 XposedOrNot (Verificação Gratuita por E-mail) — ${d.xposedornot_breaches.length} incidente(s) encontrado(s)
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${d.xposedornot_breaches.map(bn => `<span class="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-bold">${escapeHtml(bn)}</span>`).join('')}
+        </div>
+      </div>
+    ` : (d.xposedornot_status === 'limpo' ? `
+      <div class="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-800 dark:text-emerald-200">
+        ✅ XposedOrNot (API Gratuita): Nenhum vazamento individual encontrado para este e-mail.
+      </div>
+    ` : '')}
+
     <div class="space-y-2.5">
       <div class="text-xs font-extrabold text-slate-900 dark:text-white">
         🚨 Vazamentos Detectados (${vazConta.length ? 'Conta Individual HIBP' : 'Domínio / Empresa HIBP'})
@@ -3051,4 +3080,235 @@ function filtrarFeedVazamentosHibp() {
       </div>
     </div>
   `).join('');
+}
+
+// ==============================================================================
+// OSINT PASSIVO DE DOMÍNIO (ESTILO THEHARVESTER + HUNTER.IO API v2)
+// ==============================================================================
+
+let osintHarvesterAtual = null;
+
+function alternarPainelConfigHunter() {
+  const el = document.getElementById('painelConfigHunter');
+  if (el) el.classList.toggle('hidden');
+}
+
+async function carregarConfigHunter() {
+  try {
+    const res = await apiFetch('/cyber/osint/hunter/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('badgeHunterStatus');
+    const info = document.getElementById('hunter_cfg_info');
+    if (badge) {
+      if (data.configurado) {
+        badge.textContent = '🟢 crt.sh + DNS + Hunter.io Ativos';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+      } else {
+        badge.textContent = '🟡 crt.sh + DNS Ativos (Hunter.io opcional)';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300';
+      }
+    }
+    if (info) {
+      info.textContent = data.configurado
+        ? `Hunter.io conectada (${data.origem === 'env' ? 'Servidor' : 'Empresa'}): ${data.api_key_preview || '****'}`
+        : 'Nenhuma chave Hunter.io salva — crt.sh e DNS completo já funcionam gratuitamente.';
+    }
+  } catch (e) {
+    console.warn('Erro ao carregar config Hunter.io:', e);
+  }
+}
+
+async function salvarConfigHunter(limpar = false) {
+  const apiKey = document.getElementById('hunter_cfg_key')?.value?.trim() || '';
+  if (!limpar && !apiKey) {
+    mostrarToast('Cole sua Hunter.io API Key.', 'erro');
+    return;
+  }
+  const res = await apiFetch('/cyber/osint/hunter/config', {
+    method: 'PUT',
+    body: JSON.stringify({ api_key: apiKey, limpar }),
+  });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao salvar chave Hunter.io.'), 'erro');
+    return;
+  }
+  if (document.getElementById('hunter_cfg_key')) document.getElementById('hunter_cfg_key').value = '';
+  mostrarToast(limpar ? 'Chave Hunter.io removida.' : 'Hunter.io conectada com sucesso!', 'sucesso');
+  await carregarConfigHunter();
+}
+
+async function executarOsintHarvester(event) {
+  if (event) event.preventDefault();
+  const dominio = document.getElementById('osint_dominio_input')?.value?.trim() || '';
+  if (!dominio) return;
+  const btn = document.getElementById('btnExecutarOsintHarvester');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🕵️ Mapeando crt.sh + DNS + Hunter.io...';
+  }
+  renderizarCyberBotsDock(true);
+  try {
+    const res = await apiFetch('/cyber/osint/dominio', {
+      method: 'POST',
+      body: JSON.stringify({ dominio, usar_hunter: true }),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao executar OSINT de domínio.'), 'erro');
+      return;
+    }
+    const data = await res.json();
+    osintHarvesterAtual = data;
+    renderizarResultadoOsintHarvester(data);
+    mostrarToast(`OSINT concluído em ${data.dominio}: ${data.total_subdominios || 0} subdomínio(s) mapeado(s)!`, 'sucesso');
+  } catch (e) {
+    console.error('Erro OSINT Harvester:', e);
+    mostrarToast('Falha de comunicação ao executar OSINT de domínio.', 'erro');
+  } finally {
+    renderizarCyberBotsDock(false);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🚀 Mapear Domínio (OSINT)';
+    }
+  }
+}
+
+function renderizarResultadoOsintHarvester(d) {
+  const box = document.getElementById('osint_resultado_box');
+  if (!box || !d) return;
+
+  const subs = Array.isArray(d.subdominios) ? d.subdominios : [];
+  const dns = d.dns || {};
+  const hunter = d.hunter || {};
+  const hEmails = Array.isArray(hunter.emails) ? hunter.emails : [];
+  const vazs = Array.isArray(d.vazamentos_hibp) ? d.vazamentos_hibp : [];
+
+  const dnsCards = ['A', 'AAAA', 'MX', 'NS', 'TXT', 'SOA'].map(tp => {
+    const vals = Array.isArray(dns[tp]) ? dns[tp] : [];
+    return `
+      <div class="p-3 rounded-xl bg-slate-50 dark:bg-[#1A1430] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] font-extrabold text-indigo-600 dark:text-indigo-400 uppercase mb-1">DNS ${tp} (${vals.length})</div>
+        ${vals.length ? vals.map(v => `<div class="text-[10px] font-mono text-slate-700 dark:text-violet-200 break-all">• ${escapeHtml(v)}</div>`).join('') : '<div class="text-[10px] text-slate-400">Nenhum registro</div>'}
+      </div>
+    `;
+  }).join('');
+
+  box.className = 'bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4 text-left';
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
+      <div>
+        <div class="text-sm font-extrabold text-slate-900 dark:text-white">🕵️ Relatório OSINT — ${escapeHtml(d.dominio)}</div>
+        <div class="text-[11px] text-slate-500">Fontes: ${escapeHtml((d.fontes_utilizadas || []).join(' • '))}</div>
+      </div>
+      <div class="flex gap-1.5">
+        <button type="button" onclick="exportarRelatorioOsint('txt')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] text-slate-700 dark:text-violet-200 text-[11px] font-bold">📄 .TXT</button>
+        <button type="button" onclick="exportarRelatorioOsint('json')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] text-slate-700 dark:text-violet-200 text-[11px] font-bold">💾 .JSON</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div class="p-3 rounded-xl bg-indigo-50/70 dark:bg-[#17142C] border border-indigo-200/70 dark:border-indigo-800">
+        <div class="text-[10px] font-bold text-indigo-600 uppercase">Subdomínios (crt.sh)</div>
+        <div class="text-lg font-extrabold text-slate-900 dark:text-white">${subs.length}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-cyan-50/70 dark:bg-cyan-950/20 border border-cyan-200/70 dark:border-cyan-800">
+        <div class="text-[10px] font-bold text-cyan-700 uppercase">E-mails (Hunter.io)</div>
+        <div class="text-lg font-extrabold text-slate-900 dark:text-white">${hunter.ativo ? Number(hunter.total_encontrados || hEmails.length) : '-'}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800">
+        <div class="text-[10px] font-bold text-emerald-700 uppercase">SPF / DMARC</div>
+        <div class="text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">${d.spf_ativo ? '✅ SPF' : '⚠️ s/ SPF'} • ${d.dmarc_ativo ? '✅ DMARC' : '⚠️ s/ DMARC'}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-800">
+        <div class="text-[10px] font-bold text-rose-600 uppercase">Vazamentos HIBP</div>
+        <div class="text-lg font-extrabold ${vazs.length ? 'text-rose-600' : 'text-emerald-600'}">${vazs.length}</div>
+      </div>
+    </div>
+
+    <!-- Subdomínios crt.sh -->
+    <div class="space-y-2">
+      <div class="text-xs font-extrabold text-slate-900 dark:text-white">🌐 Subdomínios Descobertos (Certificate Transparency — crt.sh)</div>
+      ${subs.length ? `
+        <div class="flex flex-wrap gap-1.5 max-h-48 overflow-y-auto custom-scrollbar p-2 rounded-xl bg-slate-50 dark:bg-[#1A1430] border border-violet-200/70 dark:border-violet-800">
+          ${subs.map(s => `<span class="px-2 py-0.5 rounded-lg bg-white dark:bg-[#141024] border border-indigo-200 dark:border-indigo-800 font-mono text-[10px] text-indigo-800 dark:text-indigo-200">${escapeHtml(s)}</span>`).join('')}
+        </div>
+      ` : `<div class="text-xs text-slate-500">Nenhum subdomínio retornado (${escapeHtml(d.crt_status || 'vazio')}).</div>`}
+    </div>
+
+    <!-- Hunter.io E-mails Corporativos -->
+    <div class="space-y-2">
+      <div class="text-xs font-extrabold text-slate-900 dark:text-white">
+        🎯 Hunter.io — E-mails Corporativos Públicos ${hunter.padrao_email ? `<span class="font-mono text-[10px] text-indigo-600">(Padrão: ${escapeHtml(hunter.padrao_email)})</span>` : ''}
+      </div>
+      ${hunter.ativo ? (hEmails.length ? `
+        <div class="grid sm:grid-cols-2 gap-2">
+          ${hEmails.map(em => `
+            <div class="p-2.5 rounded-xl bg-indigo-50/50 dark:bg-[#17142C] border border-indigo-200/70 dark:border-indigo-800 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-xs font-bold font-mono text-indigo-900 dark:text-indigo-200 truncate">${escapeHtml(em.email)}</div>
+                <div class="text-[10px] text-slate-500 truncate">${escapeHtml(em.nome || 'Sem nome')} ${em.cargo ? `• ${escapeHtml(em.cargo)}` : ''} • Confiança: <b>${em.confianca}%</b></div>
+              </div>
+              <button type="button" onclick="document.getElementById('hibp_consulta_input').value='${escapeHtml(em.email)}'; alternarModoSearchBot('email'); executarVerificacaoEmailVazamentos(null);" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold shrink-0">Checar Vazamento</button>
+            </div>
+          `).join('')}
+        </div>
+      ` : '<div class="text-xs text-slate-500">Nenhum e-mail público encontrado no Hunter.io para este domínio.</div>') : `
+        <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+          ℹ️ ${escapeHtml(hunter.erro || hunter.motivo || 'Configure sua Hunter.io API Key acima para listar e-mails corporativos públicos.')}
+        </div>
+      `}
+    </div>
+
+    <!-- Infraestrutura DNS -->
+    <div class="space-y-2">
+      <div class="text-xs font-extrabold text-slate-900 dark:text-white">📡 Infraestrutura DNS Completa</div>
+      <div class="grid md:grid-cols-3 gap-2.5">${dnsCards}</div>
+    </div>
+
+    <!-- Recomendações -->
+    <div class="p-3.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200 dark:border-violet-800 space-y-1">
+      <div class="text-[11px] font-extrabold text-violet-900 dark:text-violet-200">🛡️ Recomendações de Redução de Superfície de Ataque</div>
+      ${(d.recomendacoes || []).map(r => `<div class="text-[11px] text-slate-700 dark:text-violet-200">• ${escapeHtml(r)}</div>`).join('')}
+    </div>
+  `;
+}
+
+function exportarRelatorioOsint(formato = 'txt') {
+  if (!osintHarvesterAtual) return;
+  const d = osintHarvesterAtual;
+  let conteudo = '';
+  let mime = 'text/plain;charset=utf-8';
+  let ext = 'txt';
+  if (formato === 'json') {
+    conteudo = JSON.stringify(d, null, 2);
+    mime = 'application/json;charset=utf-8';
+    ext = 'json';
+  } else {
+    const linhas = [
+      '========================================================================',
+      'SYSFIX — RELATÓRIO OSINT DE DOMÍNIO (HARVESTER PASSIVO + HUNTER.IO)',
+      '========================================================================',
+      `Domínio: ${d.dominio}`,
+      `Data/Hora: ${d.coletado_em}`,
+      `SPF: ${d.spf_ativo ? 'Ativo' : 'Ausente'} | DMARC: ${d.dmarc_ativo ? 'Ativo' : 'Ausente'}`,
+      `Subdomínios (crt.sh): ${(d.subdominios || []).length}`,
+      ...(d.subdominios || []).map(s => `  - ${s}`),
+      '',
+      '--- E-MAILS CORPORATIVOS (HUNTER.IO) ---',
+      ...((d.hunter && d.hunter.emails) || []).map(e => `  - ${e.email} (${e.nome || '-'} / ${e.cargo || '-'}) [${e.confianca}%]`),
+      '',
+      '--- RECOMENDAÇÕES ---',
+      ...(d.recomendacoes || []).map(r => `  * ${r}`),
+    ];
+    conteudo = linhas.join('\n');
+  }
+  const blob = new Blob([conteudo], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `OSINT_${(d.dominio || 'dominio').replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }

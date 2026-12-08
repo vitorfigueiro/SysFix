@@ -772,6 +772,23 @@ class LocalTenantUserStore:
             self._write_unlocked(data)
             return dict(tenant)
 
+    def list_tenants(self) -> list[dict]:
+        with _AUTH_LOCK:
+            tenants = [dict(t) for t in self._read_unlocked()["tenants"].values()]
+        return sorted(tenants, key=lambda t: str(t.get("nome") or "").lower())
+
+    def delete_tenant(self, tenant_id: str) -> bool:
+        with _AUTH_LOCK:
+            data = self._read_unlocked()
+            if tenant_id not in data["tenants"]:
+                return False
+            del data["tenants"][tenant_id]
+            for uid, usr in list(data["users"].items()):
+                if usr.get("tenant_id") == tenant_id:
+                    usr["ativo"] = False
+            self._write_unlocked(data)
+            return True
+
     def get_user(self, uid: str) -> dict | None:
         with _AUTH_LOCK:
             user = self._read_unlocked()["users"].get(uid)
@@ -1596,6 +1613,128 @@ class AuthService:
             raise AuthorizationError("Você não tem permissão para visualizar a equipe.")
         membros = self.user_store.list_users_by_tenant(admin_ctx["tenant_id"])
         return [sanitizar_usuario(m) for m in membros]
+
+    @staticmethod
+    def _exigir_super_admin(admin_ctx: dict[str, Any]) -> None:
+        if admin_ctx.get("role") != "admin":
+            raise AuthorizationError("Apenas administradores podem gerenciar empresas.")
+        env_raw = str(os.getenv("SUPER_ADMIN_EMAILS") or "").strip()
+        if env_raw:
+            permitidos = {e.strip().lower() for e in env_raw.split(",") if e.strip()}
+            email_atual = str(admin_ctx.get("email") or "").strip().lower()
+            if email_atual not in permitidos and not admin_ctx.get("super_admin"):
+                raise AuthorizationError("Acesso restrito a administradores master (SUPER_ADMIN_EMAILS).")
+
+    def list_all_tenants(self, admin_ctx: dict[str, Any]) -> list[dict[str, Any]]:
+        self._exigir_super_admin(admin_ctx)
+        tenants = self.user_store.list_tenants()
+        atual_tid = str(admin_ctx.get("tenant_id") or "")
+        resultado: list[dict[str, Any]] = []
+        for t in tenants:
+            tid = str(t.get("id") or "")
+            try:
+                membros = self.user_store.list_users_by_tenant(tid)
+            except Exception:
+                membros = []
+            item = sanitizar_tenant(t)
+            item["ativo"] = bool(t.get("ativo", True))
+            item["total_usuarios"] = len(membros)
+            item["usuarios_ativos"] = sum(1 for m in membros if m.get("ativo", True))
+            item["eh_empresa_atual"] = tid == atual_tid
+            resultado.append(item)
+        return resultado
+
+    def list_tenant_users_admin(
+        self, admin_ctx: dict[str, Any], target_tenant_id: str
+    ) -> list[dict[str, Any]]:
+        self._exigir_super_admin(admin_ctx)
+        tenant = self.user_store.get_tenant(target_tenant_id)
+        if not tenant:
+            raise LookupError("Empresa não encontrada.")
+        membros = self.user_store.list_users_by_tenant(target_tenant_id)
+        return [sanitizar_usuario(m) for m in membros]
+
+    def update_tenant_admin(
+        self,
+        admin_ctx: dict[str, Any],
+        target_tenant_id: str,
+        nome: str | None = None,
+        plano: str | None = None,
+        sla_dias: int | None = None,
+        ativo: bool | None = None,
+        setores_ativos: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self._exigir_super_admin(admin_ctx)
+        tenant = self.user_store.get_tenant(target_tenant_id)
+        if not tenant:
+            raise LookupError("Empresa não encontrada.")
+
+        updates: dict[str, Any] = {}
+        if nome is not None:
+            nome_limpo = SecurityValidator.sanitizar_texto(nome)
+            if not nome_limpo:
+                raise ValueError("O nome da empresa não pode ficar vazio.")
+            updates["nome"] = nome_limpo
+
+        if plano is not None:
+            plano_limpo = str(plano).strip()
+            if plano_limpo not in {"Free", "Pro", "Enterprise", "Trial"}:
+                raise ValueError("Plano inválido. Use: Free, Pro, Enterprise ou Trial.")
+            updates["plano"] = plano_limpo
+
+        if sla_dias is not None:
+            try:
+                sla_int = int(sla_dias)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("SLA em dias deve ser um número inteiro.") from exc
+            if sla_int < 1 or sla_int > 90:
+                raise ValueError("SLA deve ficar entre 1 e 90 dias.")
+            updates["sla_dias"] = sla_int
+
+        if ativo is not None:
+            if not bool(ativo) and target_tenant_id == str(admin_ctx.get("tenant_id") or ""):
+                raise ValueError("Você não pode suspender a empresa na qual está conectado agora.")
+            updates["ativo"] = bool(ativo)
+
+        if setores_ativos is not None:
+            updates["setores_ativos"] = _normalizar_setores_ativos(setores_ativos)
+
+        if not updates:
+            item = sanitizar_tenant(tenant)
+            item["ativo"] = bool(tenant.get("ativo", True))
+            return item
+
+        updated = self.user_store.update_tenant(target_tenant_id, updates)
+        if ativo is not None:
+            membros = self.user_store.list_users_by_tenant(target_tenant_id)
+            for m in membros:
+                if self.backend == "firebase":
+                    try:
+                        self.firebase_auth.set_user_disabled(m["uid"], disabled=not bool(ativo))
+                    except Exception:
+                        pass
+        item = sanitizar_tenant(updated)
+        item["ativo"] = bool(updated.get("ativo", True))
+        return item
+
+    def delete_tenant_admin(
+        self, admin_ctx: dict[str, Any], target_tenant_id: str
+    ) -> bool:
+        self._exigir_super_admin(admin_ctx)
+        if target_tenant_id == str(admin_ctx.get("tenant_id") or ""):
+            raise ValueError("Você não pode excluir a empresa na qual está conectado agora.")
+        tenant = self.user_store.get_tenant(target_tenant_id)
+        if not tenant:
+            raise LookupError("Empresa não encontrada.")
+        membros = self.user_store.list_users_by_tenant(target_tenant_id)
+        for m in membros:
+            self.user_store.update_user(m["uid"], {"ativo": False})
+            if self.backend == "firebase":
+                try:
+                    self.firebase_auth.set_user_disabled(m["uid"], disabled=True)
+                except Exception:
+                    pass
+        return self.user_store.delete_tenant(target_tenant_id)
 
     def update_tenant_settings(
         self,

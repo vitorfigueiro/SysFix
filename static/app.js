@@ -2237,6 +2237,11 @@ async function carregarTelaEmpresa() {
   if ((temPermissao('gerenciar_modelos') || temPermissao('gerenciar_equipe')) && typeof carregarBrandingEModelosNaUI === 'function') {
     carregarBrandingEModelosNaUI();
   }
+  if (sessaoAtual?.user?.role === 'admin') {
+    await carregarTodasEmpresasAdmin();
+  } else {
+    document.getElementById('cardGestaoEmpresasAdmin')?.classList.add('hidden');
+  }
 }
 
 function obterSetoresPermissoes() {
@@ -2662,6 +2667,217 @@ async function salvarEdicaoUsuario(event) {
       btn.textContent = '💾 Salvar Alterações';
     }
   }
+}
+
+// ==============================================================================
+// GESTÃO DE EMPRESAS CRIADAS (ADMIN / MASTER)
+// ==============================================================================
+
+let empresasAdminCache = [];
+
+async function carregarTodasEmpresasAdmin() {
+  const card = document.getElementById('cardGestaoEmpresasAdmin');
+  if (!card) return;
+  try {
+    const res = await apiFetch('/admin/empresas');
+    if (res.status === 403) {
+      card.classList.add('hidden');
+      return;
+    }
+    if (!res.ok) return;
+    const lista = await res.json();
+    empresasAdminCache = Array.isArray(lista) ? lista : [];
+    card.classList.remove('hidden');
+    const badge = document.getElementById('badgeTotalEmpresasAdmin');
+    if (badge) badge.textContent = `${empresasAdminCache.length} empresa(s)`;
+    filtrarTabelaEmpresasAdmin();
+  } catch (e) {
+    console.warn('Erro ao carregar empresas admin:', e);
+  }
+}
+
+function filtrarTabelaEmpresasAdmin() {
+  const tbody = document.getElementById('tabelaEmpresasAdmin');
+  if (!tbody) return;
+  const termo = (document.getElementById('filtroEmpresasAdmin')?.value || '').trim().toLowerCase();
+  const filtradas = termo
+    ? empresasAdminCache.filter(e =>
+        (e.nome || '').toLowerCase().includes(termo) ||
+        (e.id || '').toLowerCase().includes(termo) ||
+        (e.plano || '').toLowerCase().includes(termo)
+      )
+    : empresasAdminCache;
+
+  if (!filtradas.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-slate-400">Nenhuma empresa encontrada.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtradas.map(e => {
+    const s = e.setores_ativos || {};
+    const setoresTags = [
+      s.ti !== false ? '💻 TI' : '',
+      s.estoque !== false ? '📦 Est' : '',
+      s.automacao !== false ? '📹 Aut' : '',
+      s.ciberseguranca !== false ? '🛡️ Cyb' : '',
+    ].filter(Boolean).map(t => `<span class="px-1.5 py-0.5 rounded bg-violet-50 dark:bg-[#1C1633] text-[10px] font-semibold">${t}</span>`).join(' ');
+
+    const stBadge = e.ativo !== false
+      ? '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700">Ativa</span>'
+      : '<span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-700">Suspensa</span>';
+
+    return `
+      <tr>
+        <td class="p-3">
+          <div class="font-bold text-slate-900 dark:text-white">
+            ${escapeHtml(e.nome)}
+            ${e.eh_empresa_atual ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[9px] font-extrabold">ATUAL</span>' : ''}
+          </div>
+          <div class="text-[10px] font-mono text-slate-400">${escapeHtml(e.id)}</div>
+        </td>
+        <td class="p-3">
+          <span class="px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-bold text-[10px]">${escapeHtml(e.plano || 'Free')}</span>
+          <span class="text-[10px] text-slate-500 ml-1">SLA ${Number(e.sla_dias || 3)}d</span>
+        </td>
+        <td class="p-3"><div class="flex flex-wrap gap-1">${setoresTags}</div></td>
+        <td class="p-3 font-semibold text-slate-700 dark:text-violet-200">${Number(e.usuarios_ativos || 0)}/${Number(e.total_usuarios || 0)} ativos</td>
+        <td class="p-3">${stBadge}</td>
+        <td class="p-3 text-right">
+          <div class="inline-flex items-center justify-end gap-1 flex-wrap">
+            <button type="button" onclick="verUsuariosEmpresaAdmin('${escapeHtml(e.id)}', '${escapeHtml(e.nome)}')" class="px-2 py-1 text-[10px] font-bold rounded-lg bg-slate-100 dark:bg-[#1C1633] text-slate-700 dark:text-violet-200 hover:bg-slate-200">👥 Usuários</button>
+            <button type="button" onclick="abrirModalEditarEmpresaAdmin('${escapeHtml(e.id)}')" class="px-2 py-1 text-[10px] font-bold rounded-lg bg-violet-50 dark:bg-[#1C1633] text-violet-700 dark:text-violet-200 border border-violet-200 dark:border-violet-800 hover:bg-violet-100">✏️ Editar</button>
+            ${e.eh_empresa_atual ? '' : `
+              <button type="button" onclick="alternarStatusEmpresaAdmin('${escapeHtml(e.id)}', ${e.ativo === false})" class="px-2 py-1 text-[10px] font-bold rounded-lg border ${e.ativo !== false ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100' : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'}">
+                ${e.ativo !== false ? '⏸️ Suspender' : '▶️ Ativar'}
+              </button>
+              <button type="button" onclick="excluirEmpresaAdmin('${escapeHtml(e.id)}', '${escapeHtml(e.nome)}')" class="px-2 py-1 text-[10px] font-bold rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100">🗑️ Excluir</button>
+            `}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function abrirModalEditarEmpresaAdmin(tid) {
+  const e = empresasAdminCache.find(x => x.id === tid);
+  if (!e) return;
+  document.getElementById('edit_emp_admin_id').value = e.id;
+  document.getElementById('edit_emp_admin_nome').value = e.nome || '';
+  document.getElementById('edit_emp_admin_plano').value = e.plano || 'Free';
+  document.getElementById('edit_emp_admin_sla').value = e.sla_dias || 3;
+  const s = e.setores_ativos || {};
+  document.getElementById('edit_emp_setor_ti').checked = s.ti !== false;
+  document.getElementById('edit_emp_setor_estoque').checked = s.estoque !== false;
+  document.getElementById('edit_emp_setor_automacao').checked = s.automacao !== false;
+  document.getElementById('edit_emp_setor_cyber').checked = s.ciberseguranca !== false;
+  const sub = document.getElementById('edit_emp_admin_sub');
+  if (sub) sub.textContent = `ID: ${e.id}`;
+  document.getElementById('modalEditarEmpresaAdmin')?.classList.remove('hidden');
+}
+
+function fecharModalEditarEmpresaAdmin() {
+  document.getElementById('modalEditarEmpresaAdmin')?.classList.add('hidden');
+}
+
+async function salvarEdicaoEmpresaAdmin(event) {
+  if (event) event.preventDefault();
+  const tid = document.getElementById('edit_emp_admin_id')?.value || '';
+  const payload = {
+    nome: document.getElementById('edit_emp_admin_nome')?.value?.trim() || '',
+    plano: document.getElementById('edit_emp_admin_plano')?.value || 'Free',
+    sla_dias: Number.parseInt(document.getElementById('edit_emp_admin_sla')?.value || '3', 10) || 3,
+    setores_ativos: {
+      ti: Boolean(document.getElementById('edit_emp_setor_ti')?.checked),
+      estoque: Boolean(document.getElementById('edit_emp_setor_estoque')?.checked),
+      automacao: Boolean(document.getElementById('edit_emp_setor_automacao')?.checked),
+      ciberseguranca: Boolean(document.getElementById('edit_emp_setor_cyber')?.checked),
+    },
+  };
+  const btn = document.getElementById('btnSalvarEmpresaAdmin');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch(`/admin/empresas/${encodeURIComponent(tid)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao atualizar empresa.'), 'erro');
+      return;
+    }
+    fecharModalEditarEmpresaAdmin();
+    mostrarToast('Empresa atualizada com sucesso!', 'sucesso');
+    await carregarTodasEmpresasAdmin();
+    if (tid === sessaoAtual?.tenant?.id) {
+      await carregarSessao(false);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function alternarStatusEmpresaAdmin(tid, ativo) {
+  const res = await apiFetch(`/admin/empresas/${encodeURIComponent(tid)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ativo }),
+  });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao alterar status da empresa.'), 'erro');
+    return;
+  }
+  mostrarToast(ativo ? 'Empresa reativada!' : 'Empresa suspensa!', 'sucesso');
+  await carregarTodasEmpresasAdmin();
+}
+
+async function verUsuariosEmpresaAdmin(tid, nomeEmp) {
+  const tit = document.getElementById('modalUsuEmpAdminTitulo');
+  const body = document.getElementById('listaUsuariosEmpresaAdminBody');
+  if (tit) tit.textContent = `👥 Usuários — ${nomeEmp}`;
+  if (body) body.innerHTML = '<div class="p-4 text-center text-slate-400">Carregando...</div>';
+  document.getElementById('modalUsuariosEmpresaAdmin')?.classList.remove('hidden');
+  try {
+    const res = await apiFetch(`/admin/empresas/${encodeURIComponent(tid)}/usuarios`);
+    if (!res.ok) {
+      if (body) body.innerHTML = '<div class="p-4 text-center text-rose-500">Erro ao carregar usuários.</div>';
+      return;
+    }
+    const lista = await res.json();
+    if (!lista.length) {
+      if (body) body.innerHTML = '<div class="p-4 text-center text-slate-400">Nenhum usuário nesta empresa.</div>';
+      return;
+    }
+    if (body) {
+      body.innerHTML = lista.map(u => `
+        <div class="p-3 rounded-xl bg-violet-50/60 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800 flex items-center justify-between gap-2">
+          <div>
+            <div class="font-bold text-slate-900 dark:text-white">${escapeHtml(u.nome)}</div>
+            <div class="text-[11px] text-slate-500 dark:text-violet-300">${escapeHtml(u.email)}</div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">${u.role === 'admin' ? 'Admin' : 'Técnico'}</span>
+            <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${u.ativo ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${u.ativo ? 'Ativo' : 'Inativo'}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+  } catch {
+    if (body) body.innerHTML = '<div class="p-4 text-center text-rose-500">Falha de comunicação.</div>';
+  }
+}
+
+function fecharModalUsuariosEmpresaAdmin() {
+  document.getElementById('modalUsuariosEmpresaAdmin')?.classList.add('hidden');
+}
+
+async function excluirEmpresaAdmin(tid, nomeEmp) {
+  if (!confirm(`Tem certeza que deseja excluir a empresa "${nomeEmp}"? Os usuários dela serão desativados.`)) return;
+  const res = await apiFetch(`/admin/empresas/${encodeURIComponent(tid)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao excluir empresa.'), 'erro');
+    return;
+  }
+  mostrarToast(`Empresa "${nomeEmp}" excluída!`, 'sucesso');
+  await carregarTodasEmpresasAdmin();
 }
 
 // ==============================================================================

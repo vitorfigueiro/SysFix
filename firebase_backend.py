@@ -408,6 +408,24 @@ class FirestoreTenantUserStore:
             _TENANT_CACHE.set(tenant_id, dict(updated))
         return dict(updated)
 
+    def list_tenants(self) -> list[dict]:
+        tenants: list[dict] = []
+        for doc in self.db.collection("tenants").stream():
+            data = dict(doc.to_dict() or {})
+            data.setdefault("id", doc.id)
+            tenants.append(data)
+        return sorted(tenants, key=lambda t: str(t.get("nome") or "").lower())
+
+    def delete_tenant(self, tenant_id: str) -> bool:
+        ref = self.db.collection("tenants").document(tenant_id)
+        snap = ref.get()
+        if not snap.exists:
+            return False
+        ref.delete()
+        if self._use_cache:
+            _TENANT_CACHE.invalidate(tenant_id)
+        return True
+
     def get_user(self, uid: str) -> dict | None:
         if self._use_cache:
             hit, cached = _USER_CACHE.get(uid)

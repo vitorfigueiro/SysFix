@@ -369,6 +369,14 @@ class ForgotPasswordSchema(BaseModel):
     email: str
 
 
+class AdminTenantUpdateSchema(BaseModel):
+    nome: Optional[str] = None
+    plano: Optional[str] = None
+    sla_dias: Optional[int] = None
+    ativo: Optional[bool] = None
+    setores_ativos: Optional[dict[str, bool]] = None
+
+
 class TenantSettingsSchema(BaseModel):
     nome: Optional[str] = None
     sla_dias: Optional[int] = None
@@ -1487,6 +1495,84 @@ def atualizar_usuario_empresa(
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception:
         logger.exception("Erro ao atualizar usuário %s", uid)
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.get("/api/admin/empresas")
+def listar_todas_empresas_admin(
+    current_user: dict[str, Any] = Depends(require_admin),
+):
+    try:
+        return _get_auth_service().list_all_tenants(current_user)
+    except AuthorizationError as aze:
+        raise HTTPException(status_code=403, detail=str(aze))
+    except Exception:
+        logger.exception("Erro ao listar empresas cadastradas")
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.get("/api/admin/empresas/{tenant_id}/usuarios")
+def listar_usuarios_de_empresa_admin(
+    tenant_id: str,
+    current_user: dict[str, Any] = Depends(require_admin),
+):
+    try:
+        return _get_auth_service().list_tenant_users_admin(current_user, tenant_id)
+    except AuthorizationError as aze:
+        raise HTTPException(status_code=403, detail=str(aze))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except Exception:
+        logger.exception("Erro ao listar usuários da empresa %s", tenant_id)
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.patch("/api/admin/empresas/{tenant_id}")
+def atualizar_empresa_admin(
+    tenant_id: str,
+    payload: AdminTenantUpdateSchema,
+    current_user: dict[str, Any] = Depends(require_admin),
+):
+    try:
+        empresa = _get_auth_service().update_tenant_admin(
+            admin_ctx=current_user,
+            target_tenant_id=tenant_id,
+            nome=payload.nome,
+            plano=payload.plano,
+            sla_dias=payload.sla_dias,
+            ativo=payload.ativo,
+            setores_ativos=payload.setores_ativos,
+        )
+        return {"sucesso": True, "empresa": empresa}
+    except AuthorizationError as aze:
+        raise HTTPException(status_code=403, detail=str(aze))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao atualizar empresa %s", tenant_id)
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.delete("/api/admin/empresas/{tenant_id}")
+def excluir_empresa_admin(
+    tenant_id: str,
+    current_user: dict[str, Any] = Depends(require_admin),
+):
+    try:
+        ok = _get_auth_service().delete_tenant_admin(current_user, tenant_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Empresa não encontrada.")
+        return {"sucesso": True}
+    except AuthorizationError as aze:
+        raise HTTPException(status_code=403, detail=str(aze))
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao excluir empresa %s", tenant_id)
         raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
 
 

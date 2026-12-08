@@ -2601,6 +2601,41 @@
           </div>
         </div>
 
+        <!-- Gestão de Empresas Criadas (Admin / Master) -->
+        <div id="cardGestaoEmpresasAdmin" class="hidden lg:col-span-3 bg-white dark:bg-[#141024] p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900/70 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
+            <div>
+              <h2 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <span>🏛️ Gestão de Empresas Criadas</span>
+                <span id="badgeTotalEmpresasAdmin" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300">0</span>
+              </h2>
+              <p class="text-xs text-slate-500 dark:text-violet-300/80">Visualize, edite planos/setores, suspenda, inspecione usuários ou exclua empresas cadastradas na plataforma.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input type="text" id="filtroEmpresasAdmin" oninput="filtrarTabelaEmpresasAdmin()" placeholder="Filtrar por nome, plano ou ID..." class="w-56 px-3 py-1.5 text-xs border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+              <button type="button" onclick="carregarTodasEmpresasAdmin()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm">
+                🔄 Atualizar
+              </button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-violet-50/70 dark:bg-[#1C1633] text-[10px] uppercase text-slate-500 dark:text-violet-300">
+                <tr>
+                  <th class="p-3">Empresa</th>
+                  <th class="p-3">Plano / SLA</th>
+                  <th class="p-3">Setores Ativos</th>
+                  <th class="p-3">Usuários</th>
+                  <th class="p-3">Status</th>
+                  <th class="p-3 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody id="tabelaEmpresasAdmin" class="divide-y divide-violet-100 dark:divide-violet-900/50"></tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- Importação e Backup de Dados -->
         <div id="blocoImportExport" class="lg:col-span-3 bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
@@ -2800,6 +2835,68 @@
           </button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL DE EDIÇÃO DE EMPRESA (GESTÃO DE EMPRESAS) -->
+  <div id="modalEditarEmpresaAdmin" class="fixed inset-0 bg-[#0B0816]/60 backdrop-blur-sm flex items-center justify-center z-50 hidden p-4">
+    <div class="bg-white dark:bg-[#141024] rounded-2xl border border-indigo-200 dark:border-indigo-800 p-6 w-full max-w-md shadow-2xl space-y-4">
+      <div class="flex justify-between items-center border-b border-violet-100 dark:border-violet-900/60 pb-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white">🏛️ Editar Empresa</h3>
+          <p id="edit_emp_admin_sub" class="text-[11px] text-slate-500 dark:text-violet-300/80">Altere nome, plano, SLA e setores liberados.</p>
+        </div>
+        <button type="button" onclick="fecharModalEditarEmpresaAdmin()" class="text-slate-400 hover:text-violet-600 font-bold text-sm">✕</button>
+      </div>
+      <form onsubmit="salvarEdicaoEmpresaAdmin(event)" class="space-y-3 text-xs">
+        <input type="hidden" id="edit_emp_admin_id">
+        <div>
+          <label class="block text-[11px] font-bold mb-1">Nome da Empresa *</label>
+          <input type="text" id="edit_emp_admin_nome" required class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-bold mb-1">Plano</label>
+            <select id="edit_emp_admin_plano" class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+              <option value="Free">Free</option>
+              <option value="Trial">Trial</option>
+              <option value="Pro">Pro</option>
+              <option value="Enterprise">Enterprise</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold mb-1">SLA Padrão (dias)</label>
+            <input type="number" id="edit_emp_admin_sla" min="1" max="90" required class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+          </div>
+        </div>
+        <div class="p-3 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200 dark:border-violet-800 space-y-2">
+          <div class="text-[11px] font-bold text-slate-700 dark:text-violet-200">Setores Liberados</div>
+          <div class="grid grid-cols-2 gap-2 text-[11px]">
+            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="edit_emp_setor_ti" class="rounded text-violet-600"> 💻 TI &amp; Bancada</label>
+            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="edit_emp_setor_estoque" class="rounded text-violet-600"> 📦 Estoque</label>
+            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="edit_emp_setor_automacao" class="rounded text-violet-600"> 📹 Automação</label>
+            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="edit_emp_setor_cyber" class="rounded text-violet-600"> 🛡️ Cibersegurança</label>
+          </div>
+        </div>
+        <div class="flex gap-2 pt-2">
+          <button id="btnSalvarEmpresaAdmin" type="submit" class="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-sm">💾 Salvar Empresa</button>
+          <button type="button" onclick="fecharModalEditarEmpresaAdmin()" class="px-4 py-2.5 bg-violet-50 dark:bg-[#1C1633] text-violet-800 dark:text-violet-200 font-semibold rounded-xl border border-violet-200 dark:border-violet-800">Cancelar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL DE USUÁRIOS DE UMA EMPRESA (GESTÃO DE EMPRESAS) -->
+  <div id="modalUsuariosEmpresaAdmin" class="fixed inset-0 bg-[#0B0816]/60 backdrop-blur-sm flex items-center justify-center z-50 hidden p-4">
+    <div class="bg-white dark:bg-[#141024] rounded-2xl border border-indigo-200 dark:border-indigo-800 p-6 w-full max-w-2xl shadow-2xl space-y-4">
+      <div class="flex justify-between items-center border-b border-violet-100 dark:border-violet-900/60 pb-3">
+        <div>
+          <h3 id="modalUsuEmpAdminTitulo" class="text-sm font-bold text-slate-900 dark:text-white">👥 Usuários da Empresa</h3>
+          <p class="text-[11px] text-slate-500 dark:text-violet-300/80">Lista de colaboradores cadastrados nesta empresa.</p>
+        </div>
+        <button type="button" onclick="fecharModalUsuariosEmpresaAdmin()" class="text-slate-400 hover:text-violet-600 font-bold text-sm">✕</button>
+      </div>
+      <div id="listaUsuariosEmpresaAdminBody" class="max-h-80 overflow-y-auto custom-scrollbar space-y-2 text-xs"></div>
     </div>
   </div>
 
@@ -3232,7 +3329,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2.8.8"></script>
+  <script src="/static/app.js?v=2.8.9"></script>
   <script src="/static/laudos_ops.js?v=2.8.8"></script>
   <script src="/static/automation_cyber.js?v=2.9.3"></script>
   <script src="/static/auth_security_ui.js?v=2.8.2"></script>

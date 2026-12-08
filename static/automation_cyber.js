@@ -2741,7 +2741,7 @@ let hibpResultadoAtual = null;
 let hibpFeedCacheJs = [];
 
 function alternarModoSearchBot(modo) {
-  const modos = ['google', 'osint', 'email', 'feed'];
+  const modos = ['google', 'osint', 'wayback', 'email', 'feed'];
   const actCls = 'px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-600 text-white';
   const inactCls = 'px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200';
   modos.forEach(m => {
@@ -3307,6 +3307,206 @@ function exportarRelatorioOsint(formato = 'txt') {
   const a = document.createElement('a');
   a.href = url;
   a.download = `OSINT_${(d.dominio || 'dominio').replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ==============================================================================
+// WAYBACK MACHINE (WEB.ARCHIVE.ORG)
+// ==============================================================================
+
+let waybackResultadoAtual = null;
+
+async function executarConsultaWayback(event) {
+  if (event) event.preventDefault();
+  const alvo = document.getElementById('wb_alvo_input')?.value?.trim() || '';
+  if (!alvo) return;
+  const filtro_ext = document.getElementById('wb_filtro_ext')?.value || '';
+  const limite = Number.parseInt(document.getElementById('wb_limite')?.value || '80', 10) || 80;
+  const apenas_200 = Boolean(document.getElementById('wb_apenas_200')?.checked);
+
+  const btn = document.getElementById('btnExecutarWayback');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🕰️ Buscando...';
+  }
+  renderizarCyberBotsDock(true);
+  try {
+    const res = await apiFetch('/cyber/osint/wayback', {
+      method: 'POST',
+      body: JSON.stringify({ alvo, filtro_ext, limite, apenas_200 }),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao consultar web.archive.org.'), 'erro');
+      return;
+    }
+    const data = await res.json();
+    waybackResultadoAtual = data;
+    renderizarResultadoWayback(data);
+    mostrarToast(`Wayback Machine retornou ${data.total_encontrados || 0} registro(s)!`, data.aviso ? 'erro' : 'sucesso');
+  } catch (e) {
+    console.error('Erro Wayback:', e);
+    mostrarToast('Falha de comunicação ao consultar web.archive.org.', 'erro');
+  } finally {
+    renderizarCyberBotsDock(false);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🕰️ Consultar';
+    }
+  }
+}
+
+function renderizarResultadoWayback(d) {
+  const box = document.getElementById('wb_resultado_box');
+  if (!box || !d) return;
+  const itens = Array.isArray(d.itens) ? d.itens : [];
+
+  box.className = 'bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4 text-left';
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
+      <div>
+        <div class="text-sm font-extrabold text-slate-900 dark:text-white">🕰️ Histórico Wayback Machine — ${escapeHtml(d.alvo)}</div>
+        <div class="text-[11px] text-slate-500">Período arquivado: <b>${escapeHtml(d.primeiro_ano)}</b> até <b>${escapeHtml(d.ultimo_ano)}</b> • Total retornado: <b>${itens.length}</b></div>
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <a href="${escapeHtml(d.calendario_url || 'https://web.archive.org/')}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold">
+          📅 Abrir no web.archive.org ↗
+        </a>
+        <button type="button" onclick="exportarRelatorioWayback('txt')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] text-slate-700 dark:text-violet-200 text-[11px] font-bold">📄 .TXT</button>
+        <button type="button" onclick="exportarRelatorioWayback('json')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1C1633] text-slate-700 dark:text-violet-200 text-[11px] font-bold">💾 .JSON</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/60">
+        <div class="text-[10px] font-bold text-amber-700 uppercase">URLs / Snapshots</div>
+        <div class="text-lg font-extrabold text-slate-900 dark:text-white">${itens.length}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+        <div class="text-[10px] font-bold text-violet-600 uppercase">Primeiro Registro</div>
+        <div class="text-lg font-extrabold text-slate-900 dark:text-white">${escapeHtml(d.primeiro_ano || '-')}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-cyan-50/70 dark:bg-cyan-950/20 border border-cyan-200/70 dark:border-cyan-800">
+        <div class="text-[10px] font-bold text-cyan-700 uppercase">Último Registro</div>
+        <div class="text-lg font-extrabold text-slate-900 dark:text-white">${escapeHtml(d.ultimo_ano || '-')}</div>
+      </div>
+      <div class="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/60">
+        <div class="text-[10px] font-bold text-rose-600 uppercase">Alertas Exposição</div>
+        <div class="text-lg font-extrabold ${d.total_alertas ? 'text-rose-600' : 'text-emerald-600'}">${Number(d.total_alertas || 0)}</div>
+      </div>
+    </div>
+
+    ${d.aviso ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">⚠️ ${escapeHtml(d.aviso)}</div>` : ''}
+
+    <div class="flex items-center justify-between gap-2">
+      <input type="text" id="wb_filtro_local" oninput="filtrarListaWayback()" placeholder="Filtrar URLs retornadas (ex: .pdf, admin, api, 2024)..." class="flex-1 px-3 py-1.5 rounded-xl border border-violet-200 dark:border-violet-800 bg-white dark:bg-[#1A1430] text-xs outline-none">
+      <span id="wb_count_local" class="text-[11px] text-slate-500 font-semibold">${itens.length} item(ns)</span>
+    </div>
+
+    <div id="wb_lista_itens" class="space-y-2 max-h-[460px] overflow-y-auto custom-scrollbar"></div>
+  `;
+  filtrarListaWayback();
+}
+
+function filtrarListaWayback() {
+  const listEl = document.getElementById('wb_lista_itens');
+  const cntEl = document.getElementById('wb_count_local');
+  if (!listEl || !waybackResultadoAtual) return;
+  const termo = (document.getElementById('wb_filtro_local')?.value || '').trim().toLowerCase();
+  const todos = Array.isArray(waybackResultadoAtual.itens) ? waybackResultadoAtual.itens : [];
+  const filtrados = termo
+    ? todos.filter(x =>
+        (x.original || '').toLowerCase().includes(termo) ||
+        (x.data_br || '').includes(termo) ||
+        (x.categoria || '').toLowerCase().includes(termo) ||
+        (x.mimetype || '').toLowerCase().includes(termo)
+      )
+    : todos;
+
+  if (cntEl) cntEl.textContent = `${filtrados.length} item(ns)`;
+  if (!filtrados.length) {
+    listEl.innerHTML = '<div class="p-4 text-center text-slate-400 text-xs">Nenhum snapshot encontrado para esse filtro.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtrados.map((x, idx) => `
+    <div class="p-3 rounded-xl bg-slate-50 dark:bg-[#1A1430] border border-violet-200/70 dark:border-violet-800 flex flex-wrap items-center justify-between gap-2">
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(x.severidade)}">${escapeHtml(x.severidade)}</span>
+          <span class="text-[10px] font-bold text-amber-700 dark:text-amber-300">${escapeHtml(x.data_br)}</span>
+          <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono">HTTP ${escapeHtml(x.statuscode)}</span>
+          <span class="text-[10px] text-slate-500">${escapeHtml(x.categoria)}</span>
+        </div>
+        <div class="text-[11px] font-mono text-violet-700 dark:text-violet-300 break-all mt-1">${escapeHtml(x.original)}</div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <a href="${escapeHtml(x.wayback_url)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold">
+          Ver Snapshot ↗
+        </a>
+        <button type="button" onclick="registrarAchadoDeWayback(${idx})" class="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[10px] font-bold">
+          + Achado
+        </button>
+      </div>
+    </div>
+  `).join('');
+}
+
+async function registrarAchadoDeWayback(idx) {
+  if (!waybackResultadoAtual) return;
+  const termo = (document.getElementById('wb_filtro_local')?.value || '').trim().toLowerCase();
+  const todos = Array.isArray(waybackResultadoAtual.itens) ? waybackResultadoAtual.itens : [];
+  const filtrados = termo
+    ? todos.filter(x => (x.original || '').toLowerCase().includes(termo) || (x.data_br || '').includes(termo) || (x.categoria || '').toLowerCase().includes(termo))
+    : todos;
+  const x = filtrados[idx];
+  if (!x) return;
+  const payload = {
+    titulo: `[Wayback Archive] ${x.categoria}: ${x.original.slice(0, 80)}`,
+    severidade: x.severidade === 'Informativa' ? 'Baixa' : (x.severidade || 'Média'),
+    categoria: 'Exposição Histórica (Wayback Machine)',
+    alvo: x.original,
+    descricao: `URL arquivada em ${x.data_br} (HTTP ${x.statuscode}, ${x.mimetype}).\nSnapshot: ${x.wayback_url}`,
+    recomendacao: 'Verifique se o recurso ainda está acessível ou contém dados sensíveis antigos; solicite remoção no Internet Archive se expuser dados confidenciais.',
+  };
+  const res = await apiFetch('/cyber/achados', { method: 'POST', body: JSON.stringify(payload) });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao registrar achado.'), 'erro');
+    return;
+  }
+  mostrarToast('Snapshot registrado em Vulnerabilidades (Patch-Bot)!', 'sucesso');
+}
+
+function exportarRelatorioWayback(formato = 'txt') {
+  if (!waybackResultadoAtual) return;
+  const d = waybackResultadoAtual;
+  let conteudo = '';
+  let mime = 'text/plain;charset=utf-8';
+  let ext = 'txt';
+  if (formato === 'json') {
+    conteudo = JSON.stringify(d, null, 2);
+    mime = 'application/json;charset=utf-8';
+    ext = 'json';
+  } else {
+    const linhas = [
+      '========================================================================',
+      'SYSFIX — RELATÓRIO WAYBACK MACHINE (WEB.ARCHIVE.ORG)',
+      '========================================================================',
+      `Alvo: ${d.alvo}`,
+      `Período: ${d.primeiro_ano} até ${d.ultimo_ano} | Total: ${d.total_encontrados}`,
+      `Calendário: ${d.calendario_url}`,
+      '',
+      ...(d.itens || []).map(x => `[${x.data_br}] (${x.severidade} | HTTP ${x.statuscode}) ${x.original}\n  Snapshot: ${x.wayback_url}`),
+    ];
+    conteudo = linhas.join('\n');
+  }
+  const blob = new Blob([conteudo], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Wayback_${(d.dominio || 'archive').replace(/[^a-zA-Z0-9._-]/g, '_')}.${ext}`;
   document.body.appendChild(a);
   a.click();
   a.remove();

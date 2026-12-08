@@ -593,6 +593,13 @@ class CyberOsintDominioSchema(BaseModel):
     usar_hunter: bool = True
 
 
+class CyberWaybackSchema(BaseModel):
+    alvo: str
+    filtro_ext: Optional[str] = ""
+    limite: int = 80
+    apenas_200: bool = False
+
+
 class CyberExecutarAuditoriaSchema(BaseModel):
     alvo: str
     tipo_auditoria: str = "web_tls"
@@ -3441,6 +3448,27 @@ def executar_osint_dominio_harvester_api(
     except Exception:
         logger.exception("Erro ao executar OSINT passivo de domínio (Harvester + Hunter.io)")
         raise HTTPException(status_code=500, detail="Erro ao executar OSINT de domínio.")
+
+
+@app.post("/api/cyber/osint/wayback")
+def consultar_wayback_archive_api(
+    payload: CyberWaybackSchema,
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    try:
+        res = _get_security_ops_service().consultar_wayback_archive(
+            alvo_raw=payload.alvo,
+            filtro_ext=payload.filtro_ext or "",
+            limite=payload.limite,
+            apenas_200=payload.apenas_200,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao consultar Wayback Machine (web.archive.org)")
+        raise HTTPException(status_code=500, detail="Erro ao consultar web.archive.org.")
 
 
 @app.get("/api/cyber/automacoes")

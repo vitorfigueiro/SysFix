@@ -1519,6 +1519,7 @@
               <div class="flex flex-wrap gap-1 bg-slate-100 dark:bg-[#1C1633] p-1 rounded-xl border border-violet-200 dark:border-violet-800">
                 <button id="btnSbModo_google" type="button" onclick="alternarModoSearchBot('google')" class="px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-600 text-white">🔎 Busca Web (Google)</button>
                 <button id="btnSbModo_osint" type="button" onclick="alternarModoSearchBot('osint')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">🕵️ Harvester + Hunter.io</button>
+                <button id="btnSbModo_wayback" type="button" onclick="alternarModoSearchBot('wayback')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">🕰️ Wayback Archive</button>
                 <button id="btnSbModo_email" type="button" onclick="alternarModoSearchBot('email')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">📧 E-mail &amp; Vazamentos</button>
                 <button id="btnSbModo_feed" type="button" onclick="alternarModoSearchBot('feed')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">🚨 Vazamentos no Mundo</button>
               </div>
@@ -1839,6 +1840,67 @@
               <div class="text-sm font-bold text-slate-800 dark:text-white">OSINT Passivo de Domínio pronto</div>
               <p class="text-xs max-w-lg mx-auto mt-1">
                 Informe um domínio acima para descobrir subdomínios (<code>crt.sh</code>), servidores DNS/MX/SPF/DMARC, vazamentos associados e e-mails corporativos públicos via <strong>Hunter.io</strong>.
+              </p>
+            </div>
+          </div>
+
+          <!-- SUB-ABA 5: WAYBACK MACHINE (WEB.ARCHIVE.ORG) -->
+          <div id="sbSecao_wayback" class="hidden space-y-4">
+            <div class="bg-white dark:bg-[#141024] p-5 rounded-2xl border border-amber-200 dark:border-amber-900/70 shadow-sm space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>🕰️ Wayback Machine — Histórico Web (web.archive.org)</span>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">🟢 API Pública Gratuita Ativa</span>
+                  </h4>
+                  <p class="text-[11px] text-slate-500 dark:text-violet-300/80">
+                    Consulte snapshots históricos, páginas antigas removidas, documentos PDF/DOCX/XLSX arquivados, rotas de API e painéis antigos no <a href="https://web.archive.org/" target="_blank" rel="noopener" class="text-amber-700 dark:text-amber-300 underline font-semibold">web.archive.org</a> — sem precisar de API Key!
+                  </p>
+                </div>
+              </div>
+
+              <form onsubmit="executarConsultaWayback(event)" class="grid md:grid-cols-12 gap-2.5 items-end">
+                <div class="md:col-span-5">
+                  <label class="block text-[11px] font-bold mb-1">Domínio ou URL Completa *</label>
+                  <input type="text" id="wb_alvo_input" required placeholder="Ex: empresa.com.br ou https://empresa.com.br/pagina" class="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#1A1430] text-xs outline-none">
+                </div>
+                <div class="md:col-span-3">
+                  <label class="block text-[11px] font-bold mb-1">Filtro de Conteúdo</label>
+                  <select id="wb_filtro_ext" class="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#1A1430] text-xs outline-none">
+                    <option value="">🌐 Todas as URLs / Snapshots</option>
+                    <option value="docs">📄 Documentos (PDF/DOCX/XLSX/CSV)</option>
+                    <option value="apis">⚡ APIs, JSON &amp; XML</option>
+                    <option value="admin">🔐 Painéis Admin &amp; Login Antigos</option>
+                    <option value="backups">⚠️ Backups, SQL, ZIP &amp; Configs</option>
+                  </select>
+                </div>
+                <div class="md:col-span-2">
+                  <label class="block text-[11px] font-bold mb-1">Limite</label>
+                  <select id="wb_limite" class="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-[#1A1430] text-xs outline-none">
+                    <option value="80">80 registros</option>
+                    <option value="150">150 registros</option>
+                    <option value="200">200 registros</option>
+                  </select>
+                </div>
+                <div class="md:col-span-2">
+                  <button id="btnExecutarWayback" type="submit" class="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-sm transition-all">
+                    🕰️ Consultar
+                  </button>
+                </div>
+                <div class="md:col-span-12 flex items-center gap-4 pt-1">
+                  <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-600 dark:text-violet-200">
+                    <input type="checkbox" id="wb_apenas_200" class="rounded border-amber-300 text-amber-600">
+                    <span>Somente páginas que responderam HTTP 200 (OK)</span>
+                  </label>
+                </div>
+              </form>
+            </div>
+
+            <div id="wb_resultado_box" class="bg-white dark:bg-[#141024] p-6 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm text-center text-slate-500 dark:text-violet-300/80">
+              <div class="text-3xl mb-2">🕰️🌐</div>
+              <div class="text-sm font-bold text-slate-800 dark:text-white">Wayback Machine pronta para consulta</div>
+              <p class="text-xs max-w-lg mx-auto mt-1">
+                Digite um domínio para listar URLs históricas arquivadas ao longo dos anos, ou cole uma URL específica para ver todos os snapshots daquela página no tempo.
               </p>
             </div>
           </div>
@@ -3124,7 +3186,7 @@
 
   <script src="/static/app.js?v=2.8.7"></script>
   <script src="/static/laudos_ops.js?v=2.8.8"></script>
-  <script src="/static/automation_cyber.js?v=2.9.2"></script>
+  <script src="/static/automation_cyber.js?v=2.9.3"></script>
   <script src="/static/auth_security_ui.js?v=2.8.2"></script>
 </body>
 </html>

@@ -4530,6 +4530,143 @@ class AutomationCyberService:
             "recomendacoes": recomendacoes,
         }
 
+    # ==========================================================================
+    # WAYBACK MACHINE (WEB.ARCHIVE.ORG — HISTÓRICO DE URLS & SNAPSHOTS)
+    # ==========================================================================
+
+    def consultar_wayback_archive(
+        self,
+        alvo_raw: str,
+        filtro_ext: str = "",
+        limite: int = 80,
+        apenas_200: bool = False,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Consulta a API pública oficial do web.archive.org (Wayback CDX) para mapear URLs históricas e snapshots."""
+        bruto = str(alvo_raw or "").strip()
+        if not bruto:
+            raise ValueError("Informe um domínio ou link completo para consultar no web.archive.org.")
+
+        tem_caminho = False
+        if "://" in bruto:
+            parsed = urllib.parse.urlparse(bruto)
+            host = (parsed.hostname or "").strip().lower()
+            tem_caminho = bool(parsed.path and parsed.path not in {"", "/"})
+            alvo_cdx = bruto if tem_caminho else host
+        else:
+            if "/" in bruto:
+                host = bruto.split("/", 1)[0].strip().lower()
+                tem_caminho = bool(bruto.split("/", 1)[1].strip())
+                alvo_cdx = bruto if tem_caminho else host
+            else:
+                host = self._extrair_dominio_osint(bruto)
+                alvo_cdx = host
+
+        if not host or "." not in host:
+            raise ValueError("Domínio ou URL inválido. Exemplo: empresa.com.br ou https://empresa.com.br/pagina")
+
+        lim_safe = max(10, min(200, int(limite or 80)))
+        params: list[tuple[str, str]] = [
+            ("url", alvo_cdx if tem_caminho else f"{host}/*"),
+            ("output", "json"),
+            ("fl", "timestamp,original,mimetype,statuscode,length"),
+            ("collapse", "timestamp:6" if tem_caminho else "urlkey"),
+            ("limit", str(lim_safe)),
+        ]
+        if apenas_200:
+            params.append(("filter", "statuscode:200"))
+
+        filtro_key = str(filtro_ext or "").strip().lower()
+        if filtro_key == "docs":
+            params.append(("filter", r"original:.*\.(pdf|docx?|xlsx?|pptx?|csv|txt)(\?.*)?$"))
+        elif filtro_key == "apis":
+            params.append(("filter", r"original:.*(/api/|swagger|graphql|\.json(\?.*)?$|\.xml(\?.*)?$)"))
+        elif filtro_key == "admin":
+            params.append(("filter", r"original:.*(/admin|/login|/painel|/dashboard|/wp-admin|/manager)"))
+        elif filtro_key == "backups":
+            params.append(("filter", r"original:.*\.(bak|old|sql|zip|tar|gz|env|log|conf|ini)(\?.*)?$"))
+        elif filtro_key:
+            safe_kw = re.sub(r"[^a-z0-9._/\-]", "", filtro_key)[:60]
+            if safe_kw:
+                params.append(("filter", f"original:.*{re.escape(safe_kw)}.*"))
+
+        cdx_url = "https://web.archive.org/cdx/search/cdx?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(
+            cdx_url,
+            headers={"User-Agent": "SysFix-WaybackOSINT/2.9", "Accept": "application/json"},
+        )
+
+        itens: list[dict[str, Any]] = []
+        aviso = ""
+        try:
+            with urllib.request.urlopen(req, timeout=18) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(rows, list) and len(rows) > 1:
+                for row in rows[1:]:
+                    if not isinstance(row, list) or len(row) < 5:
+                        continue
+                    ts = str(row[0] or "")
+                    orig = str(row[1] or "")
+                    mime = str(row[2] or "")
+                    st_code = str(row[3] or "-")
+                    length = str(row[4] or "0")
+
+                    data_br = f"{ts[6:8]}/{ts[4:6]}/{ts[0:4]}" if len(ts) >= 8 else ts
+                    ano = ts[:4] if len(ts) >= 4 else ""
+                    wb_link = f"https://web.archive.org/web/{ts}/{orig}"
+
+                    low = orig.lower()
+                    sev = "Informativa"
+                    cat = "Página Histórica"
+                    if re.search(r"\.(env|sql|bak|old|dump|key|zip|tar|gz|htpasswd)(\?|$)", low):
+                        sev = "Crítica"
+                        cat = "Backup / Arquivo Sensível Arquivado"
+                    elif any(k in low for k in ("/admin", "/wp-admin", "/login", "/painel", "/dashboard", "/cpanel", "/phpmyadmin")):
+                        sev = "Média"
+                        cat = "Painel / Login Histórico"
+                    elif re.search(r"\.(pdf|docx?|xlsx?|pptx?|csv)(\?|$)", low) or "pdf" in mime.lower():
+                        sev = "Média"
+                        cat = "Documento Público Arquivado"
+                    elif any(k in low for k in ("/api/", "swagger", "graphql", ".json", ".xml")) or "json" in mime.lower():
+                        sev = "Baixa"
+                        cat = "API / Endpoint Histórico"
+
+                    itens.append({
+                        "timestamp": ts,
+                        "ano": ano,
+                        "data_br": data_br,
+                        "original": orig,
+                        "wayback_url": wb_link,
+                        "mimetype": mime,
+                        "statuscode": st_code,
+                        "length": length,
+                        "severidade": sev,
+                        "categoria": cat,
+                    })
+        except urllib.error.HTTPError as he:
+            aviso = f"web.archive.org retornou HTTP {he.code}. O Wayback Machine pode estar temporariamente lento; tente novamente."
+        except Exception as exc:
+            aviso = f"Não foi possível consultar o web.archive.org agora: {exc}"
+
+        itens.sort(key=lambda x: x["timestamp"], reverse=True)
+        anos = sorted({x["ano"] for x in itens if x.get("ano") and x["ano"].isdigit()})
+        alertas = sum(1 for x in itens if x["severidade"] in {"Crítica", "Alta", "Média"})
+
+        return {
+            "alvo": alvo_cdx,
+            "dominio": host,
+            "modo_busca": "url_especifica" if tem_caminho else "dominio_completo",
+            "coletado_em": _now_iso(),
+            "actor": actor or "Operador",
+            "total_encontrados": len(itens),
+            "primeiro_ano": anos[0] if anos else "-",
+            "ultimo_ano": anos[-1] if anos else "-",
+            "total_alertas": alertas,
+            "calendario_url": f"https://web.archive.org/web/*/{alvo_cdx}",
+            "aviso": aviso,
+            "itens": itens,
+        }
+
 
 _HIBP_FEED_LOCK = threading.Lock()
 _HIBP_FEED_CACHE: dict[str, Any] = {"ts": 0.0, "itens": [], "ao_vivo": False, "atualizado_em": ""}

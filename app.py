@@ -358,9 +358,15 @@ class TeamMemberCreateSchema(BaseModel):
 
 class TeamMemberUpdateSchema(BaseModel):
     nome: Optional[str] = None
+    email: Optional[str] = None
+    nova_senha: Optional[str] = None
     role: Optional[str] = None
     ativo: Optional[bool] = None
     permissoes: Optional[dict[str, bool]] = None
+
+
+class ForgotPasswordSchema(BaseModel):
+    email: str
 
 
 class TenantSettingsSchema(BaseModel):
@@ -1441,6 +1447,20 @@ def criar_usuario_empresa(
         raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
 
 
+@app.post("/api/auth/esqueci-senha")
+def esqueci_senha_api(payload: ForgotPasswordSchema):
+    try:
+        res = _get_auth_service().send_password_reset(payload.email)
+        return {"sucesso": True, **res}
+    except LookupError as le:
+        raise HTTPException(status_code=404, detail=str(le))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao processar solicitação de redefinição de senha")
+        raise HTTPException(status_code=500, detail="Não foi possível enviar o e-mail de redefinição.")
+
+
 @app.patch("/api/empresa/usuarios/{uid}")
 def atualizar_usuario_empresa(
     uid: str,
@@ -1455,6 +1475,8 @@ def atualizar_usuario_empresa(
             role=payload.role,
             ativo=payload.ativo,
             permissoes=payload.permissoes,
+            email=payload.email,
+            nova_senha=payload.nova_senha,
         )
         return {"sucesso": True, "usuario": membro}
     except AuthorizationError as aze:

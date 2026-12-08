@@ -519,3 +519,26 @@ class FirebaseAuthProvider:
 
     def update_user_password(self, uid: str, new_password: str) -> None:
         self.auth_client.update_user(uid, password=new_password)
+
+    def update_auth_user(
+        self,
+        uid: str,
+        email: str | None = None,
+        password: str | None = None,
+        display_name: str | None = None,
+    ) -> None:
+        kwargs: dict[str, Any] = {}
+        if email is not None:
+            kwargs["email"] = email.strip().lower()
+        if password is not None:
+            kwargs["password"] = password
+        if display_name is not None:
+            kwargs["display_name"] = display_name.strip()
+        if not kwargs:
+            return
+        self.auth_client.update_user(uid, **kwargs)
+        if self._use_cache:
+            _USER_CACHE.invalidate(uid)
+
+    def generate_password_reset_link(self, email: str) -> str:
+        return str(self.auth_client.generate_password_reset_link(email.strip().lower()))

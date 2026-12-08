@@ -1407,6 +1407,8 @@ class AuthService:
         role: str | None = None,
         ativo: bool | None = None,
         permissoes: dict[str, Any] | None = None,
+        email: str | None = None,
+        nova_senha: str | None = None,
     ) -> dict[str, Any]:
         if not usuario_tem_permissao(admin_ctx, "gerenciar_equipe"):
             raise AuthorizationError("Você não tem permissão para editar membros.")
@@ -1420,11 +1422,34 @@ class AuthService:
             raise AuthorizationError("Apenas administradores podem alterar outros administradores.")
 
         updates: dict[str, Any] = {}
+        novo_email_norm: str | None = None
+        nova_senha_validada: str | None = None
+        novo_nome_limpo: str | None = None
+
         if nome is not None:
             nome_limpo = SecurityValidator.sanitizar_texto(nome)
             if not nome_limpo:
                 raise ValueError("O nome do colaborador não pode ficar vazio.")
             updates["nome"] = nome_limpo
+            novo_nome_limpo = nome_limpo
+
+        if email is not None and str(email).strip():
+            novo_email = _validar_email(email)
+            email_atual = str(target.get("email") or "").strip().lower()
+            if novo_email != email_atual:
+                existente = self.user_store.get_user_by_email(novo_email)
+                if existente and existente.get("uid") != target_uid:
+                    raise ValueError("Este e-mail já está em uso por outro usuário.")
+                updates["email"] = novo_email
+                novo_email_norm = novo_email
+
+        if nova_senha is not None and str(nova_senha).strip():
+            nova_senha_validada = _validar_senha(nova_senha)
+            if self.backend != "firebase":
+                updates["password_hash"] = hash_password(nova_senha_validada)
+                updates["token_version"] = int(target.get("token_version") or 1) + 1
+                updates["must_change_password"] = False
+                updates["password_changed_at"] = _now_iso()
 
         if role is not None:
             nova_role = _validar_role(role)
@@ -1468,13 +1493,103 @@ class AuthService:
                 "tecnico", target.get("permissoes")
             )
 
-        if not updates:
+        if not updates and nova_senha_validada is None:
             return sanitizar_usuario(target)
 
-        updated = self.user_store.update_user(target_uid, updates)
+        if self.backend == "firebase" and (
+            novo_email_norm is not None
+            or nova_senha_validada is not None
+            or novo_nome_limpo is not None
+        ):
+            try:
+                if hasattr(self.firebase_auth, "update_auth_user"):
+                    self.firebase_auth.update_auth_user(
+                        target_uid,
+                        email=novo_email_norm,
+                        password=nova_senha_validada,
+                        display_name=novo_nome_limpo,
+                    )
+                elif nova_senha_validada is not None:
+                    self.firebase_auth.update_user_password(target_uid, nova_senha_validada)
+            except Exception as exc:
+                msg = str(exc)
+                if "EMAIL_EXISTS" in msg or "already exists" in msg.lower():
+                    raise ValueError("Este e-mail já está cadastrado no Firebase Authentication.") from exc
+                raise ValueError(f"Não foi possível atualizar credenciais no Firebase: {msg}") from exc
+            if nova_senha_validada is not None:
+                updates["password_changed_at"] = _now_iso()
+                updates["must_change_password"] = False
+
+        updated = self.user_store.update_user(target_uid, updates) if updates else target
         if self.backend == "firebase" and ativo is not None:
             self.firebase_auth.set_user_disabled(target_uid, disabled=not bool(ativo))
         return sanitizar_usuario(updated)
+
+    def send_password_reset(self, email: str) -> dict[str, Any]:
+        """Dispara o e-mail de redefinição de senha via Firebase Identity Toolkit (server-side) em pt-BR."""
+        import urllib.error
+        import urllib.request
+        from config import get_firebase_web_config
+
+        email_norm = _validar_email(email)
+        user = self.user_store.get_user_by_email(email_norm)
+
+        if self.backend != "firebase":
+            if not user:
+                raise LookupError("Nenhuma conta encontrada com este e-mail.")
+            return {
+                "enviado": False,
+                "modo": "local",
+                "mensagem": (
+                    "O sistema está em modo local (sem servidor de e-mail configurado). "
+                    "Solicite ao administrador da empresa para redefinir sua senha em Empresa → Equipe → Editar."
+                ),
+            }
+
+        web_cfg = get_firebase_web_config() or {}
+        api_key = str(web_cfg.get("apiKey") or "").strip()
+        if not api_key:
+            raise ValueError("FIREBASE_WEB_API_KEY não configurada no servidor.")
+
+        url = f"https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={api_key}"
+        payload = json.dumps({"requestType": "PASSWORD_RESET", "email": email_norm}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Firebase-Locale": "pt-BR",
+                "User-Agent": "SysFix-Auth/2.9",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                json.loads(resp.read().decode("utf-8", errors="replace"))
+            return {
+                "enviado": True,
+                "modo": "firebase",
+                "mensagem": (
+                    f"E-mail de redefinição enviado para {email_norm}! "
+                    "Verifique sua Caixa de Entrada e também a pasta de Spam / Lixo Eletrônico."
+                ),
+            }
+        except urllib.error.HTTPError as he:
+            err_code = ""
+            try:
+                err_body = json.loads(he.read().decode("utf-8", errors="replace"))
+                err_code = str((err_body.get("error") or {}).get("message") or "")
+            except Exception:
+                err_code = f"HTTP_{he.code}"
+            if "EMAIL_NOT_FOUND" in err_code:
+                raise LookupError("Nenhuma conta encontrada no Firebase com este e-mail.") from he
+            if "INVALID_EMAIL" in err_code:
+                raise ValueError("Endereço de e-mail inválido.") from he
+            if "TOO_MANY_ATTEMPTS" in err_code:
+                raise ValueError("Muitas tentativas recentes. Aguarde alguns minutos e tente novamente.") from he
+            raise ValueError(f"Não foi possível enviar o e-mail de redefinição ({err_code}).") from he
+        except Exception as exc:
+            raise ValueError(f"Falha ao conectar ao serviço de e-mail do Firebase: {exc}") from exc
 
     def list_team_members(self, admin_ctx: dict[str, Any]) -> list[dict[str, Any]]:
         if not usuario_tem_permissao(admin_ctx, "gerenciar_equipe"):

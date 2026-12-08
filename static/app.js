@@ -269,6 +269,7 @@ async function inicializarFirebaseSdk() {
       firebaseSdk = { ...appMod, ...authMod };
       firebaseClient = appMod.initializeApp(clientConfig.firebase_web);
       firebaseAuth = authMod.getAuth(firebaseClient);
+      firebaseAuth.languageCode = 'pt-BR';
 
       authMod.onAuthStateChanged(firebaseAuth, async (user) => {
         if (user) {
@@ -908,16 +909,69 @@ async function concluirOnboardingFirebase(event) {
 }
 
 async function recuperarSenhaFirebase() {
-  const email = document.getElementById('login_email').value.trim();
+  const email = document.getElementById('login_email')?.value?.trim() || '';
   if (!email) {
     mostrarToast('Digite seu e-mail no campo acima para receber o link de redefinição.', 'info');
+    document.getElementById('login_email')?.focus();
     return;
   }
+  const btn = document.getElementById('btnEsqueciSenha');
+  const textoOrig = btn ? btn.textContent : 'Esqueci minha senha';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Enviando...';
+  }
   try {
-    await firebaseSdk.sendPasswordResetEmail(firebaseAuth, email);
-    mostrarToast('E-mail de redefinição enviado!', 'sucesso');
+    const res = await fetch(`${API_BASE}/auth/esqueci-senha`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      mostrarToast(
+        data.mensagem || 'E-mail de redefinição enviado! Verifique sua Caixa de Entrada e Spam.',
+        data.enviado === false ? 'info' : 'sucesso'
+      );
+      return;
+    }
+    if (res.status === 404 || res.status === 400) {
+      mostrarToast(data.detail || 'Verifique o e-mail informado e tente novamente.', 'erro');
+      return;
+    }
+    // Fallback pelo SDK Firebase do navegador caso o servidor tenha tido erro temporário
+    if (clientConfig.auth_mode === 'firebase' && clientConfig.firebase_web) {
+      await inicializarFirebaseSdk();
+      if (firebaseSdk && firebaseAuth) {
+        firebaseAuth.languageCode = 'pt-BR';
+        await firebaseSdk.sendPasswordResetEmail(firebaseAuth, email);
+        mostrarToast('E-mail de redefinição enviado! Verifique sua Caixa de Entrada e Spam.', 'sucesso');
+        return;
+      }
+    }
+    mostrarToast(data.detail || 'Não foi possível enviar o e-mail de redefinição.', 'erro');
   } catch (e) {
-    mostrarToast(e.message || 'Não foi possível enviar o e-mail de redefinição.', 'erro');
+    // Fallback client-side se falhar conexão com a API
+    if (clientConfig.auth_mode === 'firebase' && clientConfig.firebase_web) {
+      try {
+        await inicializarFirebaseSdk();
+        if (firebaseSdk && firebaseAuth) {
+          firebaseAuth.languageCode = 'pt-BR';
+          await firebaseSdk.sendPasswordResetEmail(firebaseAuth, email);
+          mostrarToast('E-mail de redefinição enviado! Verifique sua Caixa de Entrada e Spam.', 'sucesso');
+          return;
+        }
+      } catch (e2) {
+        mostrarToast(e2?.message || 'Não foi possível enviar o e-mail de redefinição.', 'erro');
+        return;
+      }
+    }
+    mostrarToast(e?.message || 'Não foi possível enviar o e-mail de redefinição.', 'erro');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = textoOrig;
+    }
   }
 }
 
@@ -2397,11 +2451,18 @@ async function carregarUsuariosEmpresa() {
         <td class="p-3">${permColHtml}</td>
         <td class="p-3">${statusBadge}</td>
         <td class="p-3 text-right">
-          ${(ehProprio || (isTargetAdmin && sessaoAtual.user.role !== 'admin')) ? '' : `
-            <button onclick="alternarStatusUsuario('${escapeHtml(u.uid)}', ${!u.ativo})" class="px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${u.ativo ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100' : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'}">
-              ${u.ativo ? 'Desativar' : 'Reativar'}
-            </button>
-          `}
+          <div class="inline-flex items-center justify-end gap-1.5">
+            ${(isTargetAdmin && sessaoAtual.user.role !== 'admin') ? '' : `
+              <button type="button" onclick="abrirModalEditarUsuario('${escapeHtml(u.uid)}')" class="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-violet-50 dark:bg-[#1C1633] text-violet-700 dark:text-violet-200 border border-violet-200 dark:border-violet-800 hover:bg-violet-100">
+                ✏️ Editar
+              </button>
+            `}
+            ${(ehProprio || (isTargetAdmin && sessaoAtual.user.role !== 'admin')) ? '' : `
+              <button onclick="alternarStatusUsuario('${escapeHtml(u.uid)}', ${!u.ativo})" class="px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${u.ativo ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100' : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'}">
+                ${u.ativo ? 'Desativar' : 'Reativar'}
+              </button>
+            `}
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
@@ -2525,6 +2586,82 @@ async function alternarStatusUsuario(uid, ativo) {
   }
   mostrarToast(ativo ? 'Usuário reativado!' : 'Usuário desativado!', 'info');
   await carregarUsuariosEmpresa();
+}
+
+function abrirModalEditarUsuario(uid) {
+  const u = usuariosEmpresaCache.find(item => item.uid === uid);
+  if (!u) return;
+  document.getElementById('edit_usr_uid').value = u.uid;
+  document.getElementById('edit_usr_nome').value = u.nome || '';
+  document.getElementById('edit_usr_email').value = u.email || '';
+  document.getElementById('edit_usr_senha').value = '';
+  const roleEl = document.getElementById('edit_usr_role');
+  if (roleEl) {
+    roleEl.value = u.role || 'tecnico';
+    const ehProprio = u.uid === sessaoAtual?.user?.uid;
+    roleEl.disabled = sessaoAtual?.user?.role !== 'admin' || ehProprio;
+  }
+  const sub = document.getElementById('edit_usr_subtitulo');
+  if (sub) sub.textContent = `Editando: ${u.nome} (${u.email})`;
+  document.getElementById('modalEditarUsuario')?.classList.remove('hidden');
+}
+
+function fecharModalEditarUsuario() {
+  document.getElementById('modalEditarUsuario')?.classList.add('hidden');
+}
+
+async function salvarEdicaoUsuario(event) {
+  if (event) event.preventDefault();
+  const uid = document.getElementById('edit_usr_uid')?.value || '';
+  const nome = document.getElementById('edit_usr_nome')?.value?.trim() || '';
+  const email = document.getElementById('edit_usr_email')?.value?.trim() || '';
+  const novaSenha = document.getElementById('edit_usr_senha')?.value || '';
+  const roleEl = document.getElementById('edit_usr_role');
+
+  if (!uid || !nome || !email) {
+    mostrarToast('Nome e e-mail são obrigatórios.', 'erro');
+    return;
+  }
+  if (novaSenha && novaSenha.length < 6) {
+    mostrarToast('A nova senha deve ter no mínimo 6 caracteres.', 'erro');
+    return;
+  }
+
+  const payload = { nome, email };
+  if (novaSenha) payload.nova_senha = novaSenha;
+  if (roleEl && !roleEl.disabled) payload.role = roleEl.value;
+
+  const btn = document.getElementById('btnSalvarEdicaoUsuario');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Salvando...';
+  }
+  try {
+    const res = await apiFetch(`/empresa/usuarios/${encodeURIComponent(uid)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao atualizar usuário.'), 'erro');
+      return;
+    }
+    fecharModalEditarUsuario();
+    mostrarToast(
+      novaSenha ? 'Usuário atualizado e nova senha definida com sucesso!' : 'Dados do usuário atualizados com sucesso!',
+      'sucesso'
+    );
+    await carregarUsuariosEmpresa();
+    if (uid === sessaoAtual?.user?.uid) {
+      await carregarSessao(false);
+    }
+  } catch (e) {
+    mostrarToast('Falha de comunicação ao salvar alterações do usuário.', 'erro');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '💾 Salvar Alterações';
+    }
+  }
 }
 
 // ==============================================================================

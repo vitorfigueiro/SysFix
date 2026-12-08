@@ -134,7 +134,7 @@
             <div>
               <div class="flex justify-between items-center mb-1">
                 <label for="login_senha" class="block text-xs font-bold text-slate-800 dark:text-violet-200">Senha *</label>
-                <button type="button" id="btnEsqueciSenha" onclick="recuperarSenhaFirebase()" class="text-[11px] font-bold text-violet-700 dark:text-violet-400 hover:underline hidden">
+                <button type="button" id="btnEsqueciSenha" onclick="recuperarSenhaFirebase()" class="text-[11px] font-bold text-violet-700 dark:text-violet-400 hover:underline">
                   Esqueci minha senha
                 </button>
               </div>
@@ -2755,6 +2755,54 @@
     </div>
   </div>
 
+  <!-- MODAL DE EDIÇÃO DE USUÁRIO (NOME, E-MAIL E SENHA) -->
+  <div id="modalEditarUsuario" class="fixed inset-0 bg-[#0B0816]/60 backdrop-blur-sm flex items-center justify-center z-50 hidden p-4">
+    <div class="bg-white dark:bg-[#141024] rounded-2xl border border-violet-200 dark:border-violet-800 p-6 w-full max-w-md shadow-2xl space-y-4">
+      <div class="flex justify-between items-center border-b border-violet-100 dark:border-violet-900/60 pb-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900 dark:text-white">✏️ Editar Usuário</h3>
+          <p id="edit_usr_subtitulo" class="text-[11px] text-slate-500 dark:text-violet-300/80">Altere nome, e-mail de acesso ou defina uma nova senha.</p>
+        </div>
+        <button type="button" onclick="fecharModalEditarUsuario()" class="text-slate-400 hover:text-violet-600 font-bold text-sm">✕</button>
+      </div>
+
+      <form id="formEditarUsuario" onsubmit="salvarEdicaoUsuario(event)" class="space-y-3 text-xs">
+        <input type="hidden" id="edit_usr_uid">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-violet-200 mb-1">Nome Completo *</label>
+          <input type="text" id="edit_usr_nome" required class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-violet-200 mb-1">E-mail de Login *</label>
+          <input type="email" id="edit_usr_email" required class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-violet-200 mb-1">Nova Senha <span class="font-normal text-slate-400">(opcional — deixe vazio para manter a atual)</span></label>
+          <div class="relative">
+            <input type="password" id="edit_usr_senha" minlength="6" autocomplete="new-password" placeholder="Mínimo 6 caracteres..." class="w-full px-3 py-2 pr-9 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+            <button type="button" onclick="toggleSenhaInput('edit_usr_senha', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-500 hover:text-violet-600">👁️</button>
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-violet-200 mb-1">Perfil de Acesso</label>
+          <select id="edit_usr_role" class="w-full px-3 py-2 border border-violet-200 dark:border-violet-800 rounded-xl bg-white dark:bg-[#1A1430] outline-none">
+            <option value="tecnico">Técnico</option>
+            <option value="admin">Administrador</option>
+          </select>
+        </div>
+
+        <div class="flex gap-2 pt-2">
+          <button id="btnSalvarEdicaoUsuario" type="submit" class="flex-1 py-2.5 bg-violet-600 hover:bg-violet-700 text-white font-bold rounded-xl shadow-sm transition-all">
+            💾 Salvar Alterações
+          </button>
+          <button type="button" onclick="fecharModalEditarUsuario()" class="px-4 py-2.5 bg-violet-50 dark:bg-[#1C1633] text-violet-800 dark:text-violet-200 font-semibold rounded-xl border border-violet-200 dark:border-violet-800">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL DE PERMISSÕES GRANULARES DO TÉCNICO -->
   <div id="modalPermissoes" class="fixed inset-0 bg-[#0B0816]/60 backdrop-blur-sm flex items-center justify-center z-50 hidden p-4">
     <div class="bg-white dark:bg-[#141024] rounded-2xl border border-violet-200 dark:border-violet-800 p-6 w-full max-w-2xl shadow-2xl space-y-4">
@@ -3184,7 +3232,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2.8.7"></script>
+  <script src="/static/app.js?v=2.8.8"></script>
   <script src="/static/laudos_ops.js?v=2.8.8"></script>
   <script src="/static/automation_cyber.js?v=2.9.3"></script>
   <script src="/static/auth_security_ui.js?v=2.8.2"></script>

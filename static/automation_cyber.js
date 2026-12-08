@@ -2732,3 +2732,323 @@ function exportarRelatorioSearchBot(formato = 'txt') {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+
+// ==============================================================================
+// VERIFICADOR DE E-MAIL VERDADEIRO & MONITOR MUNDIAL DE VAZAMENTOS (HIBP)
+// ==============================================================================
+
+let hibpResultadoAtual = null;
+let hibpFeedCacheJs = [];
+
+function alternarModoSearchBot(modo) {
+  const modos = ['google', 'email', 'feed'];
+  const actCls = 'px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-600 text-white';
+  const inactCls = 'px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200';
+  modos.forEach(m => {
+    const sec = document.getElementById(`sbSecao_${m}`);
+    const btn = document.getElementById(`btnSbModo_${m}`);
+    if (sec) sec.classList.toggle('hidden', m !== modo);
+    if (btn) btn.className = m === modo ? actCls : inactCls;
+  });
+  if (modo === 'email') {
+    carregarConfigHibp();
+  } else if (modo === 'feed') {
+    carregarFeedVazamentosHibp(false);
+  }
+}
+
+function alternarPainelConfigHibp() {
+  const el = document.getElementById('painelConfigHibp');
+  if (el) el.classList.toggle('hidden');
+}
+
+async function carregarConfigHibp() {
+  try {
+    const res = await apiFetch('/cyber/vazamentos/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    const badge = document.getElementById('badgeHibpStatus');
+    const info = document.getElementById('hibp_cfg_info');
+    if (badge) {
+      if (data.configurado) {
+        badge.textContent = '🟢 HIBP API Key Ativa (Conta + Domínio + Feed)';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+      } else {
+        badge.textContent = '🟢 Feed Público HIBP + DNS Ativo (Chave opcional)';
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300';
+      }
+    }
+    if (info) {
+      info.textContent = data.configurado
+        ? `Chave HIBP configurada (${data.origem === 'env' ? 'Servidor' : 'Empresa'}): ${data.api_key_preview || '****'}`
+        : 'Nenhuma chave privada configurada — verificação DNS (MX/SPF/DMARC), vazamentos de domínios/empresas e feed mundial já estão ativos gratuitamente.';
+    }
+  } catch (e) {
+    console.warn('Erro ao carregar config HIBP:', e);
+  }
+}
+
+async function salvarConfigHibp(limpar = false) {
+  const apiKey = document.getElementById('hibp_cfg_key')?.value?.trim() || '';
+  if (!limpar && !apiKey) {
+    mostrarToast('Cole sua HIBP API Key para salvar.', 'erro');
+    return;
+  }
+  const res = await apiFetch('/cyber/vazamentos/config', {
+    method: 'PUT',
+    body: JSON.stringify({ api_key: apiKey, limpar }),
+  });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao salvar chave HIBP.'), 'erro');
+    return;
+  }
+  if (document.getElementById('hibp_cfg_key')) document.getElementById('hibp_cfg_key').value = '';
+  mostrarToast(limpar ? 'Chave HIBP removida.' : 'HIBP API Key salva com sucesso!', 'sucesso');
+  await carregarConfigHibp();
+}
+
+async function executarVerificacaoEmailVazamentos(event) {
+  if (event) event.preventDefault();
+  const consulta = document.getElementById('hibp_consulta_input')?.value?.trim() || '';
+  if (!consulta) return;
+  const btn = document.getElementById('btnVerificarHibp');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🔍 Verificando DNS & HIBP...';
+  }
+  renderizarCyberBotsDock(true);
+  try {
+    const res = await apiFetch('/cyber/vazamentos/verificar', {
+      method: 'POST',
+      body: JSON.stringify({ consulta }),
+    });
+    if (!res.ok) {
+      mostrarToast(await extrairErroResposta(res, 'Erro ao verificar e-mail/vazamentos.'), 'erro');
+      return;
+    }
+    const data = await res.json();
+    hibpResultadoAtual = data;
+    renderizarResultadoHibp(data);
+    mostrarToast('Verificação de e-mail e vazamentos concluída!', 'sucesso');
+  } catch (e) {
+    console.error('Erro HIBP:', e);
+    mostrarToast('Falha de comunicação ao verificar e-mail/vazamentos.', 'erro');
+  } finally {
+    renderizarCyberBotsDock(false);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 Verificar E-mail & Vazamentos';
+    }
+  }
+}
+
+function renderizarResultadoHibp(d) {
+  const box = document.getElementById('hibp_resultado_box');
+  if (!box || !d) return;
+
+  const val = d.validacao_email || {};
+  const mxList = Array.isArray(val.mx_ativos) ? val.mx_ativos : [];
+  const vazConta = Array.isArray(d.vazamentos_conta_email) ? d.vazamentos_conta_email : [];
+  const vazDom = Array.isArray(d.vazamentos_dominio_empresa) ? d.vazamentos_dominio_empresa : [];
+  const listaExibir = vazConta.length ? vazConta : vazDom;
+
+  const corConfiab = val.confiabilidade === 'Alta'
+    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+    : (val.confiabilidade === 'Inválido' || val.confiabilidade === 'Suspeito'
+      ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300');
+
+  const corRisco = d.nivel_risco === 'Crítico' || d.nivel_risco === 'Alto'
+    ? 'text-rose-600'
+    : (d.nivel_risco === 'Médio' ? 'text-amber-600' : 'text-emerald-600');
+
+  const cardsBreach = listaExibir.length ? listaExibir.map((b, i) => `
+    <div class="p-4 rounded-xl bg-rose-50/50 dark:bg-[#1D1226] border border-rose-200 dark:border-rose-900/70 space-y-2 text-left">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(b.severidade)}">${escapeHtml(b.severidade)}</span>
+            <span class="text-xs font-extrabold text-slate-900 dark:text-white">${escapeHtml(b.titulo || b.nome)}</span>
+            ${b.dominio ? `<span class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300">${escapeHtml(b.dominio)}</span>` : ''}
+          </div>
+          <div class="text-[11px] text-slate-500 dark:text-violet-300 mt-0.5">
+            Data do incidente: <b>${escapeHtml(b.data_vazamento || '-')}</b> • Contas afetadas: <b>${Number(b.contas_afetadas || 0).toLocaleString('pt-BR')}</b>
+          </div>
+        </div>
+        <button type="button" onclick="registrarAchadoDeHibp(${i})" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold shrink-0">
+          + Registrar Achado
+        </button>
+      </div>
+      <p class="text-[11px] text-slate-600 dark:text-violet-200">${escapeHtml(b.descricao || '')}</p>
+      <div class="flex flex-wrap gap-1">
+        ${(b.dados_expostos || []).map(cl => `<span class="px-2 py-0.5 rounded-md bg-white dark:bg-[#141024] border border-rose-200 dark:border-rose-800 text-[10px] font-semibold text-rose-700 dark:text-rose-300">${escapeHtml(cl)}</span>`).join('')}
+      </div>
+    </div>
+  `).join('') : `
+    <div class="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200">
+      ✅ Nenhum vazamento catalogado encontrado para <strong>${escapeHtml(d.consulta)}</strong> na base consultada.
+    </div>
+  `;
+
+  box.className = 'bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4 text-left';
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-violet-100 dark:border-violet-900/60 pb-3">
+      <div>
+        <div class="text-xs font-extrabold text-slate-900 dark:text-white">Relatório de Verificação — ${escapeHtml(d.consulta)}</div>
+        <div class="text-[11px] text-slate-500">Nível de Risco: <strong class="${corRisco}">${escapeHtml(d.nivel_risco || 'Baixo')}</strong> • Vazamentos encontrados: <strong>${Number(d.total_vazamentos || 0)}</strong></div>
+      </div>
+      <a href="${escapeHtml(d.hibp_url || 'https://haveibeenpwned.com/')}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-violet-700 hover:opacity-90 text-white text-[11px] font-bold">
+        🌐 Abrir no Have I Been Pwned ↗
+      </a>
+    </div>
+
+    <!-- Validação Técnica de E-mail / Domínio -->
+    <div class="p-4 rounded-xl bg-slate-50 dark:bg-[#1A1430] border border-violet-200/80 dark:border-violet-800 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-extrabold text-slate-900 dark:text-white">📬 Validação de Autenticidade (E-mail Verdadeiro / DNS)</span>
+        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${corConfiab}">${escapeHtml(val.veredito || 'Verificado')}</span>
+      </div>
+      <div class="grid sm:grid-cols-4 gap-2 text-[11px]">
+        <div class="p-2 rounded-lg bg-white dark:bg-[#141024] border border-violet-100 dark:border-violet-900">
+          <span class="text-slate-400 block text-[10px]">Servidores MX</span>
+          <strong>${mxList.length ? `✅ ${mxList.length} ativo(s)` : '❌ Nenhum'}</strong>
+        </div>
+        <div class="p-2 rounded-lg bg-white dark:bg-[#141024] border border-violet-100 dark:border-violet-900">
+          <span class="text-slate-400 block text-[10px]">SPF (Anti-Spoofing)</span>
+          <strong>${val.spf_encontrado ? '✅ Configurado' : '⚠️ Ausente'}</strong>
+        </div>
+        <div class="p-2 rounded-lg bg-white dark:bg-[#141024] border border-violet-100 dark:border-violet-900">
+          <span class="text-slate-400 block text-[10px]">DMARC</span>
+          <strong>${val.dmarc_encontrado ? '✅ Configurado' : '⚠️ Ausente'}</strong>
+        </div>
+        <div class="p-2 rounded-lg bg-white dark:bg-[#141024] border border-violet-100 dark:border-violet-900">
+          <span class="text-slate-400 block text-[10px]">E-mail Descartável</span>
+          <strong>${val.descartavel ? '🚨 Sim (Temporário)' : '✅ Não'}</strong>
+        </div>
+      </div>
+      ${mxList.length ? `<div class="text-[10px] font-mono text-slate-500 dark:text-violet-300">MX: ${escapeHtml(mxList.join(' | '))}</div>` : ''}
+      ${(val.detalhes || []).map(dt => `<div class="text-[11px] text-slate-600 dark:text-violet-200">• ${escapeHtml(dt)}</div>`).join('')}
+    </div>
+
+    ${d.aviso_hibp ? `
+      <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+        ℹ️ ${escapeHtml(d.aviso_hibp)}
+      </div>
+    ` : ''}
+
+    <div class="space-y-2.5">
+      <div class="text-xs font-extrabold text-slate-900 dark:text-white">
+        🚨 Vazamentos Detectados (${vazConta.length ? 'Conta Individual HIBP' : 'Domínio / Empresa HIBP'})
+      </div>
+      ${cardsBreach}
+    </div>
+
+    <div class="p-3.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200 dark:border-violet-800 space-y-1">
+      <div class="text-[11px] font-extrabold text-violet-900 dark:text-violet-200">🛡️ Plano de Ação Recomendado</div>
+      ${(d.recomendacoes || []).map(rec => `<div class="text-[11px] text-slate-700 dark:text-violet-200">• ${escapeHtml(rec)}</div>`).join('')}
+    </div>
+  `;
+}
+
+async function registrarAchadoDeHibp(idx) {
+  if (!hibpResultadoAtual) return;
+  const lista = (hibpResultadoAtual.vazamentos_conta_email || []).length
+    ? hibpResultadoAtual.vazamentos_conta_email
+    : (hibpResultadoAtual.vazamentos_dominio_empresa || []);
+  const b = lista[idx];
+  if (!b) return;
+  const payload = {
+    titulo: `[HIBP Vazamento] ${b.titulo || b.nome} (${hibpResultadoAtual.consulta})`,
+    severidade: b.severidade || 'Alta',
+    categoria: 'Vazamento de Dados / Credenciais',
+    alvo: hibpResultadoAtual.consulta,
+    descricao: `Incidente: ${b.titulo} (${b.data_vazamento})\nContas afetadas: ${Number(b.contas_afetadas || 0).toLocaleString('pt-BR')}\nDados expostos: ${(b.dados_expostos || []).join(', ')}\nResumo: ${b.descricao || '-'}`,
+    recomendacao: 'Forçar troca imediata de senhas, ativar 2FA TOTP e orientar usuários contra phishing direcionado.',
+  };
+  const res = await apiFetch('/cyber/achados', { method: 'POST', body: JSON.stringify(payload) });
+  if (!res.ok) {
+    mostrarToast(await extrairErroResposta(res, 'Erro ao registrar achado.'), 'erro');
+    return;
+  }
+  mostrarToast('Vazamento registrado na fila de Vulnerabilidades (Patch-Bot)!', 'sucesso');
+}
+
+async function carregarFeedVazamentosHibp(forcar = false) {
+  const badge = document.getElementById('hibp_feed_badge');
+  const listEl = document.getElementById('hibp_feed_lista');
+  if (badge) badge.textContent = 'Atualizando...';
+  try {
+    const res = await apiFetch(`/cyber/vazamentos/feed?forcar=${forcar ? 'true' : 'false'}&limite=100`);
+    if (!res.ok) return;
+    const data = await res.json();
+    hibpFeedCacheJs = Array.isArray(data.itens) ? data.itens : [];
+
+    if (badge) {
+      badge.textContent = data.ao_vivo ? '🟢 Tempo Real (HIBP API v3)' : '🟡 Modo Contingência';
+      badge.className = data.ao_vivo
+        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+        : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+    }
+    const fonteEl = document.getElementById('hibp_feed_fonte');
+    if (fonteEl) fonteEl.textContent = `${data.fonte} • Atualizado em ${new Date(data.atualizado_em || Date.now()).toLocaleString('pt-BR')}`;
+
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('hibp_kpi_total', Number(data.total_catalogados || 0).toLocaleString('pt-BR'));
+    setTxt('hibp_kpi_contas', Number(data.total_contas_mundo || 0).toLocaleString('pt-BR'));
+    setTxt('hibp_kpi_ano', Number(data.vazamentos_ano_atual || 0).toLocaleString('pt-BR'));
+
+    filtrarFeedVazamentosHibp();
+  } catch (e) {
+    console.error('Erro ao carregar feed HIBP:', e);
+    if (listEl) listEl.innerHTML = '<div class="col-span-2 text-center text-rose-500 p-4">Falha ao carregar o feed mundial de vazamentos.</div>';
+  }
+}
+
+function filtrarFeedVazamentosHibp() {
+  const listEl = document.getElementById('hibp_feed_lista');
+  if (!listEl) return;
+  const termo = (document.getElementById('hibp_feed_filtro')?.value || '').trim().toLowerCase();
+  const filtrados = termo
+    ? hibpFeedCacheJs.filter(b =>
+        (b.titulo || '').toLowerCase().includes(termo) ||
+        (b.dominio || '').toLowerCase().includes(termo) ||
+        (b.descricao || '').toLowerCase().includes(termo) ||
+        (b.dados_expostos || []).join(' ').toLowerCase().includes(termo)
+      )
+    : hibpFeedCacheJs;
+
+  const kpiF = document.getElementById('hibp_kpi_filtrados');
+  if (kpiF) kpiF.textContent = `${filtrados.length} incidente(s)`;
+
+  if (!filtrados.length) {
+    listEl.innerHTML = '<div class="col-span-2 p-6 text-center text-slate-400 bg-white dark:bg-[#141024] rounded-2xl border border-violet-200/70">Nenhum vazamento encontrado para esse filtro.</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtrados.slice(0, 60).map(b => `
+    <div class="bg-white dark:bg-[#141024] p-4 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-2 flex flex-col justify-between">
+      <div class="space-y-1.5">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(b.severidade)}">${escapeHtml(b.severidade)}</span>
+              <span class="text-xs font-extrabold text-slate-900 dark:text-white">${escapeHtml(b.titulo)}</span>
+            </div>
+            <div class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300 mt-0.5">${escapeHtml(b.dominio || 'Domínio não informado')}</div>
+          </div>
+          <div class="text-right shrink-0">
+            <div class="text-xs font-extrabold text-rose-600 dark:text-rose-400">${Number(b.contas_afetadas || 0).toLocaleString('pt-BR')}</div>
+            <div class="text-[10px] text-slate-400">contas • ${escapeHtml(b.data_vazamento || '-')}</div>
+          </div>
+        </div>
+        <p class="text-[11px] text-slate-600 dark:text-violet-200/90">${escapeHtml(b.descricao || '')}</p>
+      </div>
+      <div class="pt-2 border-t border-violet-100 dark:border-violet-900/60 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap gap-1">
+          ${(b.dados_expostos || []).slice(0, 5).map(cl => `<span class="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[10px] font-semibold">${escapeHtml(cl)}</span>`).join('')}
+        </div>
+        ${b.dominio ? `<button type="button" onclick="document.getElementById('hibp_consulta_input').value='${escapeHtml(b.dominio)}'; alternarModoSearchBot('email'); executarVerificacaoEmailVazamentos(null);" class="text-[10px] font-bold text-cyan-700 dark:text-cyan-300 hover:underline shrink-0">Auditar domínio →</button>` : ''}
+      </div>
+    </div>
+  `).join('');
+}

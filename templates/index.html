@@ -1515,7 +1515,12 @@
                 Analise links, domínios e sistemas web usando operadores avançados do Google (<code>site:</code>, <code>inurl:</code>, <code>intitle:</code>, <code>intext:</code>, <code>filetype:</code>, exclusões) via <strong>Google Custom Search JSON API</strong> oficial — sem bloqueios ou CAPTCHA.
               </p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap gap-1 bg-slate-100 dark:bg-[#1C1633] p-1 rounded-xl border border-violet-200 dark:border-violet-800">
+                <button id="btnSbModo_google" type="button" onclick="alternarModoSearchBot('google')" class="px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-600 text-white">🔎 Busca Web (Google)</button>
+                <button id="btnSbModo_email" type="button" onclick="alternarModoSearchBot('email')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">📧 E-mail &amp; Vazamentos</button>
+                <button id="btnSbModo_feed" type="button" onclick="alternarModoSearchBot('feed')" class="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-slate-700 dark:text-violet-200">🚨 Vazamentos no Mundo</button>
+              </div>
               <button type="button" onclick="alternarPainelConfigGoogleApi()" class="px-3 py-1.5 rounded-xl bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 dark:hover:bg-cyan-900/60 text-cyan-800 dark:text-cyan-200 font-bold border border-cyan-200 dark:border-cyan-800 transition-all">
                 ⚙️ Configurar Google API
               </button>
@@ -1565,7 +1570,7 @@
             </div>
           </div>
 
-          <div class="grid lg:grid-cols-3 gap-5">
+          <div id="sbSecao_google" class="grid lg:grid-cols-3 gap-5">
             <!-- Coluna Esquerda: Construtor de Pesquisa & Argumentos -->
             <div class="space-y-4">
               <form id="formSearchBotGoogle" onsubmit="executarSearchBotGoogle(event, 1)" class="bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-3">
@@ -1696,6 +1701,97 @@
                 </p>
               </div>
             </div>
+          </div>
+
+          <!-- SUB-ABA 2: VERIFICADOR DE E-MAIL VERDADEIRO & VAZAMENTOS (HIBP) -->
+          <div id="sbSecao_email" class="hidden space-y-4">
+            <div class="bg-white dark:bg-[#141024] p-5 rounded-2xl border border-rose-200 dark:border-rose-900/70 shadow-sm space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>📧 Verificador de E-mail Verdadeiro &amp; Vazamentos (Have I Been Pwned)</span>
+                    <span id="badgeHibpStatus" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">Feed Público HIBP Ativo</span>
+                  </h4>
+                  <p class="text-[11px] text-slate-500 dark:text-violet-300/80">
+                    Digite um <strong>e-mail</strong>, <strong>domínio</strong> ou <strong>nome de empresa</strong> para validar autenticidade real (Sintaxe + DNS MX + SPF + DMARC + Descartável) e checar vazamentos catalogados no <a href="https://haveibeenpwned.com/" target="_blank" rel="noopener" class="text-cyan-700 dark:text-cyan-300 underline font-semibold">Have I Been Pwned</a>.
+                  </p>
+                </div>
+                <button type="button" onclick="alternarPainelConfigHibp()" class="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-200 font-bold border border-rose-200 dark:border-rose-800">
+                  🔑 Configurar HIBP API Key (Opcional)
+                </button>
+              </div>
+
+              <!-- Config opcional HIBP API Key -->
+              <div id="painelConfigHibp" class="hidden p-4 rounded-xl bg-rose-50/70 dark:bg-[#1E1228] border border-rose-200 dark:border-rose-800 space-y-2.5">
+                <div class="text-[11px] text-rose-900 dark:text-rose-200">
+                  <strong>Opcional:</strong> A verificação de e-mail verdadeiro (MX/SPF/DMARC), vazamentos de domínios/empresas e o feed mundial funcionam <strong>100% grátis sem chave</strong>. Se quiser consultar também contas individuais de e-mail diretamente na API privada do HIBP, cole sua chave de <a href="https://haveibeenpwned.com/API/Key" target="_blank" rel="noopener" class="underline font-bold">haveibeenpwned.com/API/Key</a> abaixo:
+                </div>
+                <div class="flex flex-wrap gap-2 items-center">
+                  <input type="password" id="hibp_cfg_key" placeholder="Cole sua hibp-api-key..." class="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-white dark:bg-[#141024] outline-none">
+                  <button type="button" onclick="salvarConfigHibp(false)" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold">💾 Salvar Chave HIBP</button>
+                  <button type="button" onclick="salvarConfigHibp(true)" class="px-3 py-2 rounded-xl bg-white dark:bg-[#141024] border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold">Limpar</button>
+                </div>
+                <div id="hibp_cfg_info" class="text-[10px] text-slate-500 dark:text-violet-300"></div>
+              </div>
+
+              <!-- Formulário de Busca de E-mail / Domínio / Empresa -->
+              <form onsubmit="executarVerificacaoEmailVazamentos(event)" class="flex flex-wrap gap-2.5">
+                <input type="text" id="hibp_consulta_input" required placeholder="Ex: contato@empresa.com.br, linkedin.com, canva.com ou nome da empresa..." class="flex-1 min-w-[260px] px-4 py-2.5 rounded-xl border border-violet-300 dark:border-violet-700 bg-white dark:bg-[#1A1430] text-xs outline-none">
+                <button id="btnVerificarHibp" type="submit" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm transition-all">
+                  🔍 Verificar E-mail &amp; Vazamentos
+                </button>
+              </form>
+            </div>
+
+            <div id="hibp_resultado_box" class="bg-white dark:bg-[#141024] p-6 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm text-center text-slate-500 dark:text-violet-300/80">
+              <div class="text-3xl mb-2">📧🛡️</div>
+              <div class="text-sm font-bold text-slate-800 dark:text-white">Verifique se um e-mail é verdadeiro e se houve vazamento</div>
+              <p class="text-xs max-w-lg mx-auto mt-1">
+                Testa sintaxe, provedores descartáveis, registros reais DNS (<strong>MX</strong>, <strong>SPF</strong>, <strong>DMARC</strong>) e cruza com a base oficial de vazamentos do <strong>Have I Been Pwned</strong>.
+              </p>
+            </div>
+          </div>
+
+          <!-- SUB-ABA 3: FEED EM TEMPO REAL DE VAZAMENTOS NO MUNDO (HIBP) -->
+          <div id="sbSecao_feed" class="hidden space-y-4">
+            <div class="bg-white dark:bg-[#141024] p-4 rounded-2xl border border-rose-200 dark:border-rose-900/70 shadow-sm space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 class="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>🚨 Monitor Mundial de Vazamentos em Tempo Real</span>
+                    <span id="hibp_feed_badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">Carregando...</span>
+                  </h4>
+                  <p id="hibp_feed_fonte" class="text-[11px] text-slate-500 dark:text-violet-300/80">Fonte oficial: Have I Been Pwned API v3 (haveibeenpwned.com)</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <input type="text" id="hibp_feed_filtro" oninput="filtrarFeedVazamentosHibp()" placeholder="Filtrar empresa, domínio ou dado (ex: Passwords, gov.br)..." class="w-64 px-3 py-1.5 rounded-xl border border-violet-200 dark:border-violet-800 bg-white dark:bg-[#1A1430] text-xs outline-none">
+                  <button type="button" onclick="carregarFeedVazamentosHibp(true)" class="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold shadow-sm">
+                    🔄 Atualizar Agora
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div class="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/70 dark:border-rose-900/60">
+                  <div class="text-[10px] font-bold uppercase text-rose-600">Vazamentos Catalogados</div>
+                  <div id="hibp_kpi_total" class="text-lg font-extrabold text-slate-900 dark:text-white">-</div>
+                </div>
+                <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/60">
+                  <div class="text-[10px] font-bold uppercase text-amber-600">Contas Expostas (Mundo)</div>
+                  <div id="hibp_kpi_contas" class="text-lg font-extrabold text-slate-900 dark:text-white">-</div>
+                </div>
+                <div class="p-3 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200/70 dark:border-violet-800">
+                  <div class="text-[10px] font-bold uppercase text-violet-600">Adicionados no Ano</div>
+                  <div id="hibp_kpi_ano" class="text-lg font-extrabold text-slate-900 dark:text-white">-</div>
+                </div>
+                <div class="p-3 rounded-xl bg-cyan-50/70 dark:bg-cyan-950/20 border border-cyan-200/70 dark:border-cyan-900/60">
+                  <div class="text-[10px] font-bold uppercase text-cyan-700 dark:text-cyan-300">Exibindo no Filtro</div>
+                  <div id="hibp_kpi_filtrados" class="text-lg font-extrabold text-slate-900 dark:text-white">-</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="hibp_feed_lista" class="grid md:grid-cols-2 gap-3"></div>
           </div>
         </div>
 
@@ -2979,7 +3075,7 @@
 
   <script src="/static/app.js?v=2.8.7"></script>
   <script src="/static/laudos_ops.js?v=2.8.8"></script>
-  <script src="/static/automation_cyber.js?v=2.9.0"></script>
+  <script src="/static/automation_cyber.js?v=2.9.1"></script>
   <script src="/static/auth_security_ui.js?v=2.8.2"></script>
 </body>
 </html>

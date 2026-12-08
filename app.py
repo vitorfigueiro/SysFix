@@ -574,6 +574,15 @@ class CyberPesquisaGoogleExecutarSchema(BaseModel):
     start: int = 1
 
 
+class CyberHibpConfigSchema(BaseModel):
+    api_key: Optional[str] = ""
+    limpar: bool = False
+
+
+class CyberHibpVerificarSchema(BaseModel):
+    consulta: str
+
+
 class CyberExecutarAuditoriaSchema(BaseModel):
     alvo: str
     tipo_auditoria: str = "web_tls"
@@ -3317,6 +3326,64 @@ def excluir_pesquisa_google_api(
     if not ok:
         raise HTTPException(status_code=404, detail="Pesquisa não encontrada.")
     return {"sucesso": True}
+
+
+@app.get("/api/cyber/vazamentos/config")
+def obter_config_hibp_api(
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    return _get_security_ops_service().obter_config_hibp(current_user["tenant"])
+
+
+@app.put("/api/cyber/vazamentos/config")
+def salvar_config_hibp_api(
+    payload: CyberHibpConfigSchema,
+    current_user: dict[str, Any] = Depends(require_permission("gerenciar_auditoria_cyber")),
+):
+    try:
+        cfg = _get_security_ops_service().salvar_config_hibp(
+            tenant=current_user["tenant"],
+            api_key=payload.api_key or "",
+            limpar=payload.limpar,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **cfg}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao salvar configuração da API HIBP")
+        raise HTTPException(status_code=500, detail=obter_mensagem_erro("DB_ERROR"))
+
+
+@app.get("/api/cyber/vazamentos/feed")
+def obter_feed_vazamentos_hibp_api(
+    forcar: bool = Query(default=False),
+    filtro: str = Query(default=""),
+    limite: int = Query(default=40, ge=1, le=100),
+    _current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    return _get_security_ops_service().obter_feed_vazamentos_hibp(
+        forcar=forcar, filtro=filtro, limite=limite
+    )
+
+
+@app.post("/api/cyber/vazamentos/verificar")
+def verificar_email_vazamentos_hibp_api(
+    payload: CyberHibpVerificarSchema,
+    current_user: dict[str, Any] = Depends(require_permission("ver_ciberseguranca")),
+):
+    try:
+        res = _get_security_ops_service().verificar_email_dominio_vazamentos(
+            tenant=current_user["tenant"],
+            consulta=payload.consulta,
+            actor=current_user.get("nome") or current_user.get("email") or "",
+        )
+        return {"sucesso": True, **res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Erro ao verificar e-mail/domínio/vazamentos (HIBP)")
+        raise HTTPException(status_code=500, detail="Erro ao consultar e-mail e vazamentos.")
 
 
 @app.get("/api/cyber/automacoes")

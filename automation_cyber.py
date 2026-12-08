@@ -3885,6 +3885,457 @@ class AutomationCyberService:
         self.store.upsert_item("cyber_pesquisas_google", registro, tid)
         return registro
 
+    # ==========================================================================
+    # VERIFICADOR DE E-MAIL VERDADEIRO & MONITOR DE VAZAMENTOS (HAVE I BEEN PWNED)
+    # ==========================================================================
+
+    def _resolver_hibp_api_key(self, tenant: dict[str, Any] | None) -> dict[str, Any]:
+        tid = str((tenant or {}).get("id") or "default")
+        try:
+            saved = self.store.get_item("cyber_google_config", "hibp_config", tid)
+        except Exception:
+            saved = None
+        if saved and str(saved.get("api_key") or "").strip():
+            k = str(saved["api_key"]).strip()
+            return {"api_key": k, "origem": "tenant", "configurado": True}
+        env_k = str(os.getenv("HIBP_API_KEY") or "").strip()
+        if env_k:
+            return {"api_key": env_k, "origem": "env", "configurado": True}
+        return {"api_key": "", "origem": "publico", "configurado": False}
+
+    def obter_config_hibp(self, tenant: dict[str, Any]) -> dict[str, Any]:
+        creds = self._resolver_hibp_api_key(tenant)
+        k = creds["api_key"]
+        preview = f"{k[:6]}…{k[-4:]}" if len(k) > 12 else ("****" if k else "")
+        return {
+            "configurado": creds["configurado"],
+            "origem": creds["origem"],
+            "api_key_preview": preview,
+            "feed_publico_ativo": True,
+            "referencia_url": "https://haveibeenpwned.com/",
+        }
+
+    def salvar_config_hibp(
+        self,
+        tenant: dict[str, Any],
+        api_key: str = "",
+        limpar: bool = False,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        tid = str(tenant.get("id") or "default")
+        if limpar:
+            self.store.delete_item("cyber_google_config", "hibp_config", tid)
+            return self.obter_config_hibp(tenant)
+        k = str(api_key or "").strip()
+        if len(k) < 12:
+            raise ValueError("Informe uma HIBP API Key válida (obtida em haveibeenpwned.com/API/Key).")
+        self.store.upsert_item(
+            "cyber_google_config",
+            {
+                "id": "hibp_config",
+                "tenant_id": tid,
+                "api_key": k[:220],
+                "atualizado_em": _now_iso(),
+                "atualizado_por": actor or "Admin",
+            },
+            tid,
+        )
+        return self.obter_config_hibp(tenant)
+
+    @staticmethod
+    def _consultar_dns_doh(nome: str, tipo_dns: str = "MX") -> list[dict[str, Any]]:
+        """Consulta registros DNS reais (MX, TXT, A) via Cloudflare DoH (HTTPS)."""
+        url = "https://cloudflare-dns.com/dns-query?" + urllib.parse.urlencode(
+            {"name": nome, "type": tipo_dns}
+        )
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/dns-json",
+                "User-Agent": "SysFix-EmailVerifier/2.9",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return list(data.get("Answer") or [])
+        except Exception:
+            return []
+
+    @classmethod
+    def _normalizar_breach_hibp(cls, b: dict[str, Any]) -> dict[str, Any]:
+        pwn_count = int(b.get("PwnCount") or 0)
+        classes = [str(x) for x in (b.get("DataClasses") or [])]
+        classes_low = " ".join(classes).lower()
+        sev = "Média"
+        if any(k in classes_low for k in ("password", "credit card", "bank", "ssn", "cpf", "financial", "auth token")):
+            sev = "Crítica" if pwn_count >= 100000 else "Alta"
+        elif pwn_count >= 1000000:
+            sev = "Alta"
+        return {
+            "nome": str(b.get("Name") or b.get("Title") or "Incidente"),
+            "titulo": str(b.get("Title") or b.get("Name") or "Incidente"),
+            "dominio": str(b.get("Domain") or "").strip().lower(),
+            "data_vazamento": str(b.get("BreachDate") or ""),
+            "data_adicao": str(b.get("AddedDate") or ""),
+            "contas_afetadas": pwn_count,
+            "dados_expostos": classes,
+            "descricao": _limpar_html_curto(b.get("Description") or "", 420),
+            "verificado": bool(b.get("IsVerified", True)),
+            "sensivel": bool(b.get("IsSensitive", False)),
+            "severidade": sev,
+            "logo_url": _url_externa_segura(b.get("LogoPath") or ""),
+        }
+
+    @classmethod
+    def obter_feed_vazamentos_hibp(
+        cls,
+        forcar: bool = False,
+        filtro: str = "",
+        limite: int = 40,
+    ) -> dict[str, Any]:
+        """Obtém o feed em tempo real de vazamentos mundiais via API pública oficial do Have I Been Pwned."""
+        agora_ts = time.time()
+        raw_breaches: list[dict[str, Any]] = []
+        ao_vivo = False
+        atualizado_em = _now_iso()
+
+        with _HIBP_FEED_LOCK:
+            if (
+                not forcar
+                and _HIBP_FEED_CACHE.get("itens")
+                and (agora_ts - float(_HIBP_FEED_CACHE.get("ts") or 0.0)) < 900
+            ):
+                raw_breaches = list(_HIBP_FEED_CACHE["itens"])
+                ao_vivo = bool(_HIBP_FEED_CACHE.get("ao_vivo"))
+                atualizado_em = str(_HIBP_FEED_CACHE.get("atualizado_em") or atualizado_em)
+
+        if not raw_breaches:
+            req = urllib.request.Request(
+                "https://haveibeenpwned.com/api/v3/breaches",
+                headers={
+                    "User-Agent": "SysFix-BreachMonitor/2.9",
+                    "Accept": "application/json",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=14) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if isinstance(payload, list) and payload:
+                    raw_breaches = [cls._normalizar_breach_hibp(x) for x in payload if isinstance(x, dict)]
+                    raw_breaches.sort(
+                        key=lambda x: (x.get("data_adicao") or "", x.get("data_vazamento") or ""),
+                        reverse=True,
+                    )
+                    ao_vivo = True
+                    atualizado_em = _now_iso()
+            except Exception:
+                raw_breaches = [dict(x) for x in _FALLBACK_HIBP_BREACHES]
+                ao_vivo = False
+
+            with _HIBP_FEED_LOCK:
+                _HIBP_FEED_CACHE["ts"] = agora_ts
+                _HIBP_FEED_CACHE["itens"] = raw_breaches
+                _HIBP_FEED_CACHE["ao_vivo"] = ao_vivo
+                _HIBP_FEED_CACHE["atualizado_em"] = atualizado_em
+
+        filtro_low = str(filtro or "").strip().lower()
+        filtrados = raw_breaches
+        if filtro_low:
+            filtrados = [
+                b for b in raw_breaches
+                if filtro_low in (b.get("titulo") or "").lower()
+                or filtro_low in (b.get("nome") or "").lower()
+                or filtro_low in (b.get("dominio") or "").lower()
+                or filtro_low in " ".join(b.get("dados_expostos") or []).lower()
+                or filtro_low in (b.get("descricao") or "").lower()
+            ]
+
+        lim_safe = max(1, min(100, int(limite or 40)))
+        total_contas_mundo = sum(int(b.get("contas_afetadas") or 0) for b in raw_breaches)
+        ano_atual = str(datetime.now().year)
+        no_ano_atual = sum(
+            1 for b in raw_breaches
+            if str(b.get("data_adicao") or "").startswith(ano_atual)
+            or str(b.get("data_vazamento") or "").startswith(ano_atual)
+        )
+
+        return {
+            "ao_vivo": ao_vivo,
+            "fonte": "Have I Been Pwned API v3 (haveibeenpwned.com)" if ao_vivo else "Base Contingência (Servidor sem acesso ao HIBP)",
+            "atualizado_em": atualizado_em,
+            "total_catalogados": len(raw_breaches),
+            "total_filtrados": len(filtrados),
+            "total_contas_mundo": total_contas_mundo,
+            "vazamentos_ano_atual": no_ano_atual,
+            "itens": filtrados[:lim_safe],
+        }
+
+    def verificar_email_dominio_vazamentos(
+        self,
+        tenant: dict[str, Any],
+        consulta: str,
+        actor: str = "",
+    ) -> dict[str, Any]:
+        """Verifica se um e-mail é verdadeiro (sintaxe + MX/SPF/DMARC + descartável) e busca vazamentos por e-mail, domínio ou empresa no HIBP."""
+        alvo_raw = str(consulta or "").strip()
+        if not alvo_raw:
+            raise ValueError("Informe um e-mail, domínio ou nome de empresa para verificar.")
+
+        eh_email = "@" in alvo_raw and " " not in alvo_raw
+        dominio = ""
+        empresa_termo = ""
+        validacao_email: dict[str, Any] = {
+            "tipo_entrada": "empresa",
+            "sintaxe_valida": None,
+            "descartavel": False,
+            "sugestao_typo": "",
+            "mx_ativos": [],
+            "spf_encontrado": False,
+            "dmarc_encontrado": False,
+            "veredito": "Consulta por Empresa / Marca",
+            "confiabilidade": "Informativa",
+            "detalhes": [],
+        }
+
+        if eh_email:
+            validacao_email["tipo_entrada"] = "email"
+            email_norm = alvo_raw.lower()
+            rx_ok = bool(re.match(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$", email_norm))
+            validacao_email["sintaxe_valida"] = rx_ok
+            partes_em = email_norm.split("@", 1)
+            local_part, dominio = partes_em[0], partes_em[1]
+            empresa_termo = dominio.split(".")[0] if "." in dominio else dominio
+
+            if not rx_ok:
+                validacao_email["veredito"] = "E-mail Inválido (Formato Incorreto)"
+                validacao_email["confiabilidade"] = "Inválido"
+                validacao_email["detalhes"].append("A sintaxe do endereço de e-mail não segue o padrão RFC 5322.")
+            else:
+                if dominio in _DISPOSABLE_EMAIL_DOMAINS:
+                    validacao_email["descartavel"] = True
+                    validacao_email["detalhes"].append(f"O domínio '{dominio}' pertence a provedor de e-mail temporário/descartável.")
+                if dominio in _TYPO_EMAIL_DOMAINS:
+                    validacao_email["sugestao_typo"] = f"{local_part}@{_TYPO_EMAIL_DOMAINS[dominio]}"
+                    validacao_email["detalhes"].append(f"Possível erro de digitação detectado. Você quis dizer {validacao_email['sugestao_typo']}?")
+
+                mx_ans = self._consultar_dns_doh(dominio, "MX")
+                mx_hosts = [str(a.get("data") or "").strip() for a in mx_ans if a.get("data")]
+                validacao_email["mx_ativos"] = mx_hosts[:6]
+
+                txt_ans = self._consultar_dns_doh(dominio, "TXT")
+                txt_vals = [str(a.get("data") or "").lower() for a in txt_ans]
+                validacao_email["spf_encontrado"] = any("v=spf1" in t for t in txt_vals)
+
+                dmarc_ans = self._consultar_dns_doh(f"_dmarc.{dominio}", "TXT")
+                dmarc_vals = [str(a.get("data") or "").lower() for a in dmarc_ans]
+                validacao_email["dmarc_encontrado"] = any("v=dmarc1" in t for t in dmarc_vals)
+
+                if validacao_email["descartavel"]:
+                    validacao_email["veredito"] = "E-mail Descartável / Temporário"
+                    validacao_email["confiabilidade"] = "Suspeito"
+                elif mx_hosts:
+                    validacao_email["detalhes"].append(f"{len(mx_hosts)} servidor(es) MX ativo(s) encontrado(s) — o domínio recebe e-mails reais.")
+                    if validacao_email["spf_encontrado"] and validacao_email["dmarc_encontrado"]:
+                        validacao_email["veredito"] = "E-mail Verdadeiro / Domínio Autêntico (MX + SPF + DMARC)"
+                        validacao_email["confiabilidade"] = "Alta"
+                    else:
+                        validacao_email["veredito"] = "E-mail Provavelmente Verdadeiro (MX Ativo)"
+                        validacao_email["confiabilidade"] = "Média"
+                        if not validacao_email["spf_encontrado"]:
+                            validacao_email["detalhes"].append("Aviso: registro SPF ausente no domínio.")
+                        if not validacao_email["dmarc_encontrado"]:
+                            validacao_email["detalhes"].append("Aviso: registro DMARC ausente no domínio.")
+                else:
+                    validacao_email["veredito"] = "Domínio Sem Servidor de E-mail (Sem MX)"
+                    validacao_email["confiabilidade"] = "Inválido"
+                    validacao_email["detalhes"].append("Nenhum registro MX encontrado no DNS — este endereço provavelmente não existe ou não recebe mensagens.")
+        else:
+            dom_extraido = self._extrair_dominio_osint(alvo_raw)
+            if "." in dom_extraido and " " not in alvo_raw:
+                dominio = dom_extraido[4:] if dom_extraido.startswith("www.") else dom_extraido
+                empresa_termo = dominio.split(".")[0]
+                validacao_email["tipo_entrada"] = "dominio"
+                mx_ans = self._consultar_dns_doh(dominio, "MX")
+                mx_hosts = [str(a.get("data") or "").strip() for a in mx_ans if a.get("data")]
+                validacao_email["mx_ativos"] = mx_hosts[:6]
+                txt_ans = self._consultar_dns_doh(dominio, "TXT")
+                validacao_email["spf_encontrado"] = any("v=spf1" in str(a.get("data") or "").lower() for a in txt_ans)
+                dmarc_ans = self._consultar_dns_doh(f"_dmarc.{dominio}", "TXT")
+                validacao_email["dmarc_encontrado"] = any("v=dmarc1" in str(a.get("data") or "").lower() for a in dmarc_ans)
+                validacao_email["veredito"] = f"Domínio Ativo ({len(mx_hosts)} MX)" if mx_hosts else "Domínio sem MX ativo"
+                validacao_email["confiabilidade"] = "Alta" if (mx_hosts and validacao_email["spf_encontrado"]) else "Média"
+            else:
+                empresa_termo = alvo_raw.lower()
+
+        # 1. Consulta na base pública completa do HIBP (/api/v3/breaches) por domínio e empresa
+        feed = self.obter_feed_vazamentos_hibp(forcar=False, filtro="", limite=100)
+        with _HIBP_FEED_LOCK:
+            base_completa = list(_HIBP_FEED_CACHE.get("itens") or feed.get("itens") or [])
+
+        vazamentos_dominio_empresa: list[dict[str, Any]] = []
+        vistos: set[str] = set()
+        for b in base_completa:
+            b_dom = (b.get("dominio") or "").lower()
+            b_tit = (b.get("titulo") or "").lower()
+            b_nom = (b.get("nome") or "").lower()
+            match_dom = bool(dominio and b_dom and (b_dom == dominio or dominio.endswith("." + b_dom) or b_dom.endswith("." + dominio)))
+            match_emp = bool(empresa_termo and len(empresa_termo) >= 3 and (empresa_termo == b_nom or empresa_termo in b_tit or (not dominio and empresa_termo in b_dom)))
+            if (match_dom or match_emp) and b["nome"] not in vistos:
+                vistos.add(b["nome"])
+                vazamentos_dominio_empresa.append(b)
+
+        # 2. Se for e-mail e houver HIBP API Key configurada, consulta conta individual oficial no HIBP v3
+        creds_hibp = self._resolver_hibp_api_key(tenant)
+        vazamentos_conta_email: list[dict[str, Any]] = []
+        status_hibp_conta = "nao_aplicavel"
+        aviso_hibp = ""
+
+        if eh_email:
+            if not creds_hibp["configurado"]:
+                status_hibp_conta = "chave_opcional"
+                aviso_hibp = (
+                    "Validação técnica de e-mail (MX/SPF/DMARC) e verificação de vazamentos do domínio/empresa executadas com sucesso! "
+                    "Para consultar se esta caixa de e-mail individual aparece em vazamentos privados do HIBP, configure sua HIBP API Key (opcional) ou clique em 'Verificar no HIBP'."
+                )
+            else:
+                url_acc = (
+                    "https://haveibeenpwned.com/api/v3/breachedaccount/"
+                    + urllib.parse.quote(alvo_raw.lower(), safe="")
+                    + "?truncateResponse=false"
+                )
+                req = urllib.request.Request(
+                    url_acc,
+                    headers={
+                        "hibp-api-key": creds_hibp["api_key"],
+                        "User-Agent": "SysFix-BreachMonitor/2.9",
+                        "Accept": "application/json",
+                    },
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=12) as resp:
+                        raw_list = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    if isinstance(raw_list, list):
+                        vazamentos_conta_email = [self._normalizar_breach_hibp(x) for x in raw_list if isinstance(x, dict)]
+                    status_hibp_conta = "vazado" if vazamentos_conta_email else "limpo"
+                except urllib.error.HTTPError as he:
+                    if he.code == 404:
+                        status_hibp_conta = "limpo"
+                    elif he.code in {401, 403}:
+                        status_hibp_conta = "erro_chave"
+                        aviso_hibp = f"HIBP API Key rejeitada (HTTP {he.code}). Verifique se sua assinatura em haveibeenpwned.com/API/Key está ativa."
+                    elif he.code == 429:
+                        status_hibp_conta = "rate_limit"
+                        aviso_hibp = "Limite de requisições por minuto da API HIBP atingido (HTTP 429). Aguarde alguns segundos e tente novamente."
+                    else:
+                        status_hibp_conta = "erro"
+                        aviso_hibp = f"HIBP retornou HTTP {he.code} ao consultar a conta."
+                except Exception as exc:
+                    status_hibp_conta = "erro"
+                    aviso_hibp = f"Falha ao conectar à API HIBP: {exc}"
+
+        todos_vazamentos = vazamentos_conta_email or vazamentos_dominio_empresa
+        nivel_risco = "Baixo"
+        if vazamentos_conta_email:
+            nivel_risco = "Crítico"
+        elif vazamentos_dominio_empresa:
+            nivel_risco = "Alto"
+        elif validacao_email.get("confiabilidade") in {"Inválido", "Suspeito"}:
+            nivel_risco = "Médio"
+
+        recomendacoes: list[str] = []
+        if vazamentos_conta_email or vazamentos_dominio_empresa:
+            recomendacoes.append("Altere imediatamente senhas associadas a este e-mail/domínio e nunca reutilize a mesma senha em serviços diferentes.")
+            recomendacoes.append("Ative autenticação em dois fatores (2FA / TOTP) em todas as contas corporativas afetadas.")
+            recomendacoes.append("Avalie comunicação preventiva aos colaboradores contra phishing direcionado usando os dados expostos (LGPD).")
+        else:
+            recomendacoes.append("Nenhum vazamento encontrado na base consultada. Mantenha 2FA ativo e monitore o domínio periodicamente.")
+
+        return {
+            "consulta": alvo_raw,
+            "dominio": dominio,
+            "empresa_termo": empresa_termo,
+            "verificado_em": _now_iso(),
+            "actor": actor or "Operador",
+            "validacao_email": validacao_email,
+            "status_hibp_conta": status_hibp_conta,
+            "aviso_hibp": aviso_hibp,
+            "hibp_key_ativa": creds_hibp["configurado"],
+            "hibp_url": f"https://haveibeenpwned.com/account/{urllib.parse.quote(alvo_raw)}" if eh_email else "https://haveibeenpwned.com/PwnedWebsites",
+            "vazamentos_conta_email": vazamentos_conta_email,
+            "vazamentos_dominio_empresa": vazamentos_dominio_empresa,
+            "total_vazamentos": len(todos_vazamentos),
+            "nivel_risco": nivel_risco,
+            "recomendacoes": recomendacoes,
+        }
+
+
+_HIBP_FEED_LOCK = threading.Lock()
+_HIBP_FEED_CACHE: dict[str, Any] = {"ts": 0.0, "itens": [], "ao_vivo": False, "atualizado_em": ""}
+
+_DISPOSABLE_EMAIL_DOMAINS: set[str] = {
+    "tempmail.com", "temp-mail.org", "10minutemail.com", "guerrillamail.com",
+    "mailinator.com", "yopmail.com", "sharklasers.com", "trashmail.com",
+    "getnada.com", "dispostable.com", "maildrop.cc", "mohmal.com",
+    "throwawaymail.com", "fakeinbox.com", "mintemail.com", "mytemp.email",
+}
+
+_TYPO_EMAIL_DOMAINS: dict[str, str] = {
+    "gmial.com": "gmail.com",
+    "gamil.com": "gmail.com",
+    "gmal.com": "gmail.com",
+    "gmail.com.br": "gmail.com",
+    "hotmial.com": "hotmail.com",
+    "hotmal.com": "hotmail.com",
+    "outlok.com": "outlook.com",
+    "yaho.com": "yahoo.com",
+}
+
+_FALLBACK_HIBP_BREACHES: list[dict[str, Any]] = [
+    {
+        "nome": "NationalPublicData",
+        "titulo": "National Public Data",
+        "dominio": "nationalpublicdata.com",
+        "data_vazamento": "2024-04-08",
+        "data_adicao": "2024-08-15T00:00:00Z",
+        "contas_afetadas": 134000000,
+        "dados_expostos": ["Email addresses", "Names", "Physical addresses", "Social security numbers"],
+        "descricao": "Exposição massiva de registros de verificação de antecedentes contendo nomes, endereços e identificadores.",
+        "verificado": True,
+        "sensivel": False,
+        "severidade": "Crítica",
+        "logo_url": "",
+    },
+    {
+        "nome": "Trello",
+        "titulo": "Trello",
+        "dominio": "trello.com",
+        "data_vazamento": "2024-01-16",
+        "data_adicao": "2024-01-21T00:00:00Z",
+        "contas_afetadas": 15115516,
+        "dados_expostos": ["Email addresses", "Names", "Usernames"],
+        "descricao": "Coleta via API pública associando 15 milhões de e-mails a perfis públicos da plataforma.",
+        "verificado": True,
+        "sensivel": False,
+        "severidade": "Alta",
+        "logo_url": "",
+    },
+    {
+        "nome": "Canva",
+        "titulo": "Canva",
+        "dominio": "canva.com",
+        "data_vazamento": "2019-05-24",
+        "data_adicao": "2020-01-17T00:00:00Z",
+        "contas_afetadas": 137272116,
+        "dados_expostos": ["Email addresses", "Geographic locations", "Names", "Passwords", "Usernames"],
+        "descricao": "Incidente de segurança envolvendo exposição de credenciais e dados cadastrais de contas.",
+        "verificado": True,
+        "sensivel": False,
+        "severidade": "Crítica",
+        "logo_url": "",
+    },
+]
+
 
 GOOGLE_OSINT_PRESETS: list[dict[str, str]] = [
     {

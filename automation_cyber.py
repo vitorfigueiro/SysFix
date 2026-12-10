@@ -4169,21 +4169,30 @@ class AutomationCyberService:
                 empresa_termo = alvo_raw.lower()
 
         # 1. Consulta na base pública completa do HIBP (/api/v3/breaches) por domínio e empresa
-        feed = self.obter_feed_vazamentos_hibp(forcar=False, filtro="", limite=100)
-        with _HIBP_FEED_LOCK:
-            base_completa = list(_HIBP_FEED_CACHE.get("itens") or feed.get("itens") or [])
-
+        # IMPORTANTE: quando a entrada é um e-mail de webmail público (gmail, hotmail, outlook, yahoo, etc.),
+        # NÃO associar vazamentos genéricos do provedor à conta individual do usuário!
+        eh_webmail_publico = bool(eh_email and dominio in _PUBLIC_WEBMAIL_DOMAINS)
         vazamentos_dominio_empresa: list[dict[str, Any]] = []
-        vistos: set[str] = set()
-        for b in base_completa:
-            b_dom = (b.get("dominio") or "").lower()
-            b_tit = (b.get("titulo") or "").lower()
-            b_nom = (b.get("nome") or "").lower()
-            match_dom = bool(dominio and b_dom and (b_dom == dominio or dominio.endswith("." + b_dom) or b_dom.endswith("." + dominio)))
-            match_emp = bool(empresa_termo and len(empresa_termo) >= 3 and (empresa_termo == b_nom or empresa_termo in b_tit or (not dominio and empresa_termo in b_dom)))
-            if (match_dom or match_emp) and b["nome"] not in vistos:
-                vistos.add(b["nome"])
-                vazamentos_dominio_empresa.append(b)
+        if not eh_webmail_publico:
+            feed = self.obter_feed_vazamentos_hibp(forcar=False, filtro="", limite=100)
+            with _HIBP_FEED_LOCK:
+                base_completa = list(_HIBP_FEED_CACHE.get("itens") or feed.get("itens") or [])
+
+            vistos: set[str] = set()
+            for b in base_completa:
+                b_dom = (b.get("dominio") or "").lower()
+                b_tit = (b.get("titulo") or "").lower()
+                b_nom = (b.get("nome") or "").lower()
+                if eh_email:
+                    # Para e-mail corporativo, exige correspondência exata de domínio (evita falsos positivos por substring)
+                    match_dom = bool(dominio and b_dom and (b_dom == dominio or dominio.endswith("." + b_dom)))
+                    match_emp = False
+                else:
+                    match_dom = bool(dominio and b_dom and (b_dom == dominio or dominio.endswith("." + b_dom) or b_dom.endswith("." + dominio)))
+                    match_emp = bool(empresa_termo and len(empresa_termo) >= 3 and (empresa_termo == b_nom or empresa_termo in b_tit or (not dominio and empresa_termo in b_dom)))
+                if (match_dom or match_emp) and b["nome"] not in vistos:
+                    vistos.add(b["nome"])
+                    vazamentos_dominio_empresa.append(b)
 
         # 2. Se for e-mail e houver HIBP API Key configurada, consulta conta individual oficial no HIBP v3
         creds_hibp = self._resolver_hibp_api_key(tenant)
@@ -4195,8 +4204,8 @@ class AutomationCyberService:
             if not creds_hibp["configurado"]:
                 status_hibp_conta = "chave_opcional"
                 aviso_hibp = (
-                    "Validação técnica de e-mail (MX/SPF/DMARC) e verificação de vazamentos do domínio/empresa executadas com sucesso! "
-                    "Para consultar se esta caixa de e-mail individual aparece em vazamentos privados do HIBP, configure sua HIBP API Key (opcional) ou clique em 'Verificar no HIBP'."
+                    "Consulta individual gratuita executada via XposedOrNot + validação DNS real (MX/SPF/DMARC). "
+                    "Para cruzar também com a API privada de contas do HIBP, configure sua HIBP API Key (opcional) ou clique em 'Abrir no Have I Been Pwned'."
                 )
             else:
                 url_acc = (
@@ -4234,35 +4243,85 @@ class AutomationCyberService:
                     status_hibp_conta = "erro"
                     aviso_hibp = f"Falha ao conectar à API HIBP: {exc}"
 
-        # 3. Se for e-mail: consulta gratuita XposedOrNot (metadados públicos de incidentes) + Hunter.io Email Verifier (se configurado)
+        # 3. Se for e-mail: consulta gratuita XposedOrNot (breach-analytics + fallback check-email) + Hunter.io Email Verifier
         xposedornot_breaches: list[str] = []
+        xposedornot_detalhes: list[dict[str, Any]] = []
         xposedornot_status = "nao_aplicavel"
+        xposedornot_erro = ""
         hunter_verifier: dict[str, Any] | None = None
 
         if eh_email:
-            # 3a. XposedOrNot API v1 (público e gratuito, retorna apenas nomes de incidentes)
+            email_q = urllib.parse.quote(alvo_raw.lower(), safe="")
+            # 3a. Tenta breach-analytics (traz detalhes completos específicos deste e-mail)
             try:
-                xon_url = "https://api.xposedornot.com/v1/check-email/" + urllib.parse.quote(alvo_raw.lower(), safe="")
-                req_xon = urllib.request.Request(
-                    xon_url,
+                xon_ana_url = f"https://api.xposedornot.com/v1/breach-analytics?email={email_q}"
+                req_ana = urllib.request.Request(
+                    xon_ana_url,
                     headers={"User-Agent": "SysFix-BreachMonitor/2.9", "Accept": "application/json"},
                 )
-                with urllib.request.urlopen(req_xon, timeout=10) as resp_xon:
-                    xon_body = json.loads(resp_xon.read().decode("utf-8", errors="replace"))
-                breaches_field = xon_body.get("breaches")
-                if isinstance(breaches_field, list) and breaches_field:
-                    first_el = breaches_field[0]
-                    if isinstance(first_el, list):
-                        xposedornot_breaches = [str(x) for x in first_el if x][:40]
-                    else:
-                        xposedornot_breaches = [str(x) for x in breaches_field if x][:40]
+                with urllib.request.urlopen(req_ana, timeout=12) as resp_ana:
+                    ana_body = json.loads(resp_ana.read().decode("utf-8", errors="replace"))
+                exposed = ana_body.get("ExposedBreaches")
+                if isinstance(exposed, dict) and isinstance(exposed.get("breaches_details"), list):
+                    for bd in exposed["breaches_details"][:40]:
+                        if not isinstance(bd, dict):
+                            continue
+                        nome_b = str(bd.get("breach") or "Incidente").strip()
+                        xposedornot_breaches.append(nome_b)
+                        dados_raw = str(bd.get("xposed_data") or "")
+                        dados_list = [x.strip() for x in re.split(r"[;,]+", dados_raw) if x.strip()]
+                        dados_low = dados_raw.lower()
+                        sev_b = "Crítica" if any(k in dados_low for k in ("password", "credit", "bank", "financial")) else "Alta"
+                        try:
+                            recs = int(str(bd.get("xposed_records") or "0").replace(",", "").replace(".", ""))
+                        except ValueError:
+                            recs = 0
+                        xposedornot_detalhes.append({
+                            "nome": nome_b,
+                            "titulo": nome_b,
+                            "dominio": str(bd.get("domain") or "").strip().lower(),
+                            "data_vazamento": str(bd.get("xposed_date") or "-"),
+                            "contas_afetadas": recs,
+                            "dados_expostos": dados_list,
+                            "descricao": _limpar_html_curto(bd.get("details") or "", 360),
+                            "severidade": sev_b,
+                            "fonte": "XposedOrNot",
+                        })
                     xposedornot_status = "vazado" if xposedornot_breaches else "limpo"
                 else:
+                    # Sem ExposedBreaches -> conta limpa neste endpoint
                     xposedornot_status = "limpo"
-            except urllib.error.HTTPError as he_xon:
-                xposedornot_status = "limpo" if he_xon.code == 404 else f"http_{he_xon.code}"
-            except Exception:
+            except urllib.error.HTTPError as he_ana:
+                if he_ana.code == 404:
+                    xposedornot_status = "limpo"
+                else:
+                    # Fallback para check-email
+                    try:
+                        xon_url = f"https://api.xposedornot.com/v1/check-email/{email_q}"
+                        req_xon = urllib.request.Request(
+                            xon_url,
+                            headers={"User-Agent": "SysFix-BreachMonitor/2.9", "Accept": "application/json"},
+                        )
+                        with urllib.request.urlopen(req_xon, timeout=10) as resp_xon:
+                            xon_body = json.loads(resp_xon.read().decode("utf-8", errors="replace"))
+                        breaches_field = xon_body.get("breaches")
+                        if isinstance(breaches_field, list) and breaches_field:
+                            first_el = breaches_field[0]
+                            raw_names = first_el if isinstance(first_el, list) else breaches_field
+                            xposedornot_breaches = [str(x) for x in raw_names if x][:40]
+                            xposedornot_status = "vazado" if xposedornot_breaches else "limpo"
+                        else:
+                            xposedornot_status = "limpo"
+                    except urllib.error.HTTPError as he_xon:
+                        xposedornot_status = "limpo" if he_xon.code == 404 else f"http_{he_xon.code}"
+                        if he_xon.code != 404:
+                            xposedornot_erro = f"XposedOrNot retornou HTTP {he_xon.code}."
+                    except Exception as exc_x2:
+                        xposedornot_status = "indisponivel"
+                        xposedornot_erro = f"XposedOrNot temporariamente indisponível ({exc_x2})."
+            except Exception as exc_ana:
                 xposedornot_status = "indisponivel"
+                xposedornot_erro = f"XposedOrNot temporariamente indisponível ({exc_ana})."
 
             # 3b. Hunter.io Email Verifier (se configurado)
             creds_hunter = self._resolver_hunter_api_key(tenant)
@@ -4291,25 +4350,39 @@ class AutomationCyberService:
                 except Exception as exc_hv:
                     hunter_verifier = {"erro": str(exc_hv)}
 
-        todos_vazamentos = vazamentos_conta_email or vazamentos_dominio_empresa
-        nivel_risco = "Baixo"
-        if vazamentos_conta_email or xposedornot_breaches:
-            nivel_risco = "Crítico"
-        elif vazamentos_dominio_empresa:
-            nivel_risco = "Alto"
-        elif validacao_email.get("confiabilidade") in {"Inválido", "Suspeito"}:
-            nivel_risco = "Médio"
+        # Consolida vazamentos da conta individual (HIBP privado + XposedOrNot detalhado, sem duplicar)
+        vazamentos_individuais: list[dict[str, Any]] = list(vazamentos_conta_email)
+        nomes_indiv = {(x.get("nome") or "").lower() for x in vazamentos_individuais}
+        for xd in xposedornot_detalhes:
+            if (xd.get("nome") or "").lower() not in nomes_indiv:
+                nomes_indiv.add((xd.get("nome") or "").lower())
+                vazamentos_individuais.append(xd)
+
+        if eh_email:
+            total_vaz = max(len(vazamentos_individuais), len(xposedornot_breaches))
+            nivel_risco = "Baixo"
+            if total_vaz > 0:
+                nivel_risco = "Crítico"
+            elif vazamentos_dominio_empresa:
+                nivel_risco = "Médio"
+            elif validacao_email.get("confiabilidade") in {"Inválido", "Suspeito"}:
+                nivel_risco = "Médio"
+        else:
+            total_vaz = len(vazamentos_dominio_empresa)
+            nivel_risco = "Alto" if total_vaz > 0 else "Baixo"
 
         recomendacoes: list[str] = []
-        if vazamentos_conta_email or vazamentos_dominio_empresa or xposedornot_breaches:
+        if total_vaz > 0 or vazamentos_dominio_empresa:
             recomendacoes.append("Altere imediatamente senhas associadas a este e-mail/domínio e nunca reutilize a mesma senha em serviços diferentes.")
-            recomendacoes.append("Ative autenticação em dois fatores (2FA / TOTP) em todas as contas corporativas afetadas.")
-            recomendacoes.append("Avalie comunicação preventiva aos colaboradores contra phishing direcionado usando os dados expostos (LGPD).")
+            recomendacoes.append("Ative autenticação em dois fatores (2FA / TOTP) em todas as contas afetadas.")
+            recomendacoes.append("Avalie comunicação preventiva contra phishing direcionado usando os dados expostos (LGPD).")
         else:
-            recomendacoes.append("Nenhum vazamento encontrado na base consultada. Mantenha 2FA ativo e monitore o domínio periodicamente.")
+            recomendacoes.append("Nenhum vazamento encontrado na base consultada para este alvo. Mantenha 2FA ativo e monitore periodicamente.")
 
         return {
             "consulta": alvo_raw,
+            "eh_email": eh_email,
+            "eh_webmail_publico": eh_webmail_publico,
             "dominio": dominio,
             "empresa_termo": empresa_termo,
             "verificado_em": _now_iso(),
@@ -4319,12 +4392,13 @@ class AutomationCyberService:
             "aviso_hibp": aviso_hibp,
             "hibp_key_ativa": creds_hibp["configurado"],
             "hibp_url": f"https://haveibeenpwned.com/account/{urllib.parse.quote(alvo_raw)}" if eh_email else "https://haveibeenpwned.com/PwnedWebsites",
-            "vazamentos_conta_email": vazamentos_conta_email,
+            "vazamentos_conta_email": vazamentos_individuais,
             "vazamentos_dominio_empresa": vazamentos_dominio_empresa,
             "xposedornot_status": xposedornot_status,
+            "xposedornot_erro": xposedornot_erro,
             "xposedornot_breaches": xposedornot_breaches,
             "hunter_verifier": hunter_verifier,
-            "total_vazamentos": len(todos_vazamentos) + (len(xposedornot_breaches) if not vazamentos_conta_email else 0),
+            "total_vazamentos": total_vaz,
             "nivel_risco": nivel_risco,
             "recomendacoes": recomendacoes,
         }
@@ -4676,6 +4750,15 @@ _DISPOSABLE_EMAIL_DOMAINS: set[str] = {
     "mailinator.com", "yopmail.com", "sharklasers.com", "trashmail.com",
     "getnada.com", "dispostable.com", "maildrop.cc", "mohmal.com",
     "throwawaymail.com", "fakeinbox.com", "mintemail.com", "mytemp.email",
+}
+
+_PUBLIC_WEBMAIL_DOMAINS: set[str] = {
+    "gmail.com", "googlemail.com", "hotmail.com", "hotmail.com.br",
+    "outlook.com", "outlook.com.br", "live.com", "live.com.br", "msn.com",
+    "yahoo.com", "yahoo.com.br", "ymail.com", "icloud.com", "me.com", "mac.com",
+    "uol.com.br", "bol.com.br", "terra.com.br", "ig.com.br", "globo.com",
+    "globomail.com", "r7.com", "zipmail.com.br", "proton.me", "protonmail.com",
+    "aol.com", "zoho.com", "gmx.com", "gmx.net", "mail.com", "yandex.com",
 }
 
 _TYPO_EMAIL_DOMAINS: dict[str, str] = {

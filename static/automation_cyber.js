@@ -2850,9 +2850,10 @@ function renderizarResultadoHibp(d) {
 
   const val = d.validacao_email || {};
   const mxList = Array.isArray(val.mx_ativos) ? val.mx_ativos : [];
+  const ehEmail = Boolean(d.eh_email || (d.consulta || '').includes('@'));
   const vazConta = Array.isArray(d.vazamentos_conta_email) ? d.vazamentos_conta_email : [];
   const vazDom = Array.isArray(d.vazamentos_dominio_empresa) ? d.vazamentos_dominio_empresa : [];
-  const listaExibir = vazConta.length ? vazConta : vazDom;
+  const listaExibir = ehEmail ? vazConta : vazDom;
 
   const corConfiab = val.confiabilidade === 'Alta'
     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
@@ -2872,6 +2873,7 @@ function renderizarResultadoHibp(d) {
             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${_badgeSevSearchBot(b.severidade)}">${escapeHtml(b.severidade)}</span>
             <span class="text-xs font-extrabold text-slate-900 dark:text-white">${escapeHtml(b.titulo || b.nome)}</span>
             ${b.dominio ? `<span class="text-[10px] font-mono text-cyan-700 dark:text-cyan-300">${escapeHtml(b.dominio)}</span>` : ''}
+            ${b.fonte ? `<span class="px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 text-[9px] font-bold">${escapeHtml(b.fonte)}</span>` : ''}
           </div>
           <div class="text-[11px] text-slate-500 dark:text-violet-300 mt-0.5">
             Data do incidente: <b>${escapeHtml(b.data_vazamento || '-')}</b> • Contas afetadas: <b>${Number(b.contas_afetadas || 0).toLocaleString('pt-BR')}</b>
@@ -2888,9 +2890,24 @@ function renderizarResultadoHibp(d) {
     </div>
   `).join('') : `
     <div class="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200">
-      ✅ Nenhum vazamento catalogado encontrado para <strong>${escapeHtml(d.consulta)}</strong> na base consultada.
+      ✅ Nenhum vazamento individual encontrado para <strong>${escapeHtml(d.consulta)}</strong> nas bases consultadas.
     </div>
   `;
+
+  const blocoDomCorpHtml = (ehEmail && vazDom.length) ? `
+    <div class="p-3.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 space-y-2">
+      <div class="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+        🏢 Atenção: Vazamento(s) catalogado(s) no domínio corporativo <code>${escapeHtml(d.dominio)}</code> (${vazDom.length})
+      </div>
+      <div class="space-y-1.5">
+        ${vazDom.map(b => `
+          <div class="text-[11px] text-slate-700 dark:text-violet-200">
+            • <strong>${escapeHtml(b.titulo || b.nome)}</strong> (${escapeHtml(b.data_vazamento || '-')}) — ${Number(b.contas_afetadas || 0).toLocaleString('pt-BR')} contas (${escapeHtml((b.dados_expostos || []).slice(0, 4).join(', '))})
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  ` : '';
 
   box.className = 'bg-white dark:bg-[#141024] p-5 rounded-2xl border border-violet-200/80 dark:border-violet-900/70 shadow-sm space-y-4 text-left';
   box.innerHTML = `
@@ -2965,12 +2982,20 @@ function renderizarResultadoHibp(d) {
       </div>
     ` : '')}
 
+    ${d.xposedornot_erro ? `
+      <div class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+        ⚠️ ${escapeHtml(d.xposedornot_erro)}
+      </div>
+    ` : ''}
+
     <div class="space-y-2.5">
       <div class="text-xs font-extrabold text-slate-900 dark:text-white">
-        🚨 Vazamentos Detectados (${vazConta.length ? 'Conta Individual HIBP' : 'Domínio / Empresa HIBP'})
+        🚨 Vazamentos Detectados (${ehEmail ? 'Conta de E-mail Individual — XposedOrNot / HIBP' : 'Domínio / Empresa — HIBP'})
       </div>
       ${cardsBreach}
     </div>
+
+    ${blocoDomCorpHtml}
 
     <div class="p-3.5 rounded-xl bg-violet-50/70 dark:bg-[#1C1633] border border-violet-200 dark:border-violet-800 space-y-1">
       <div class="text-[11px] font-extrabold text-violet-900 dark:text-violet-200">🛡️ Plano de Ação Recomendado</div>

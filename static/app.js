@@ -1078,8 +1078,14 @@ function renderizarDashboard(d) {
     cardTec.classList.toggle('hidden', Boolean(d.modo_entradas || !temPermissao('ver_dashboard')));
   }
   if (podeCustos) {
-    document.getElementById('kpi_custo_mes').textContent = `R$ ${formatarMoedaBR(r.custo_total_mes)}`;
-    document.getElementById('kpi_custo_geral').textContent = `Total: R$ ${formatarMoedaBR(r.custo_total_geral)}`;
+    const vCliMes = r.valor_cliente_mes ?? r.custo_total_mes ?? 0;
+    const vEmpMes = r.valor_empresa_mes ?? 0;
+    const lucroMes = r.lucro_mes ?? (vCliMes - vEmpMes);
+    document.getElementById('kpi_custo_mes').textContent = `R$ ${formatarMoedaBR(vCliMes)}`;
+    document.getElementById('kpi_custo_geral').textContent =
+      vEmpMes > 0 || (r.valor_empresa_geral ?? 0) > 0
+        ? `Empresa: R$ ${formatarMoedaBR(vEmpMes)} • Lucro: R$ ${formatarMoedaBR(lucroMes)}`
+        : `Total: R$ ${formatarMoedaBR(r.custo_total_geral)}`;
     document.getElementById('dashProporcaoCusto').textContent =
       `${r.qtd_com_custo ?? 0} com custo / ${r.qtd_sem_custo ?? 0} sem custo`;
   }
@@ -1347,14 +1353,39 @@ function alternarTab(tab) {
 
 function alternarCampoCusto() {
   const isComCusto = document.getElementById('sai_status_custo').value === 'Com Custo';
-  const campo = document.getElementById('sai_valor');
-  campo.disabled = !isComCusto;
+  const campoCli = document.getElementById('sai_valor_cliente');
+  const campoEmp = document.getElementById('sai_valor_empresa');
+  const clsAtivo = 'w-full px-3 py-2 text-xs border border-violet-200 dark:border-violet-800 rounded-xl focus:ring-2 focus:ring-violet-400/40 focus:border-violet-500 outline-none transition-all bg-white dark:bg-[#1A1430] text-slate-900 dark:text-white';
+  const clsInativo = 'w-full px-3 py-2 text-xs border border-violet-200 dark:border-violet-800 rounded-xl bg-slate-50 dark:bg-[#120E21] text-slate-400 outline-none transition-all';
+
+  [campoCli, campoEmp].forEach(c => {
+    if (!c) return;
+    c.disabled = !isComCusto;
+    if (!isComCusto) c.value = '0.00';
+    c.className = isComCusto ? clsAtivo : clsInativo;
+  });
+  atualizarPreviewMargemSaida();
+}
+
+function atualizarPreviewMargemSaida() {
+  const box = document.getElementById('sai_margem_resumo');
+  const valEl = document.getElementById('sai_margem_valor');
+  const isComCusto = document.getElementById('sai_status_custo')?.value === 'Com Custo';
+  if (!box || !valEl) return;
   if (!isComCusto) {
-    campo.value = '0.00';
+    box.classList.add('hidden');
+    return;
   }
-  campo.className = isComCusto
-    ? 'w-full px-3 py-2 text-xs border border-violet-200 dark:border-violet-800 rounded-xl focus:ring-2 focus:ring-violet-400/40 focus:border-violet-500 outline-none transition-all bg-white dark:bg-[#1A1430] text-slate-900 dark:text-white'
-    : 'w-full px-3 py-2 text-xs border border-violet-200 dark:border-violet-800 rounded-xl bg-slate-50 dark:bg-[#120E21] text-slate-400 outline-none transition-all';
+  const vCli = Number.parseFloat(document.getElementById('sai_valor_cliente')?.value) || 0;
+  const vEmp = Number.parseFloat(document.getElementById('sai_valor_empresa')?.value) || 0;
+  const margem = vCli - vEmp;
+  box.classList.remove('hidden');
+  valEl.textContent = `R$ ${formatarMoedaBR(margem)}`;
+  if (margem < 0) {
+    box.className = 'px-3 py-1.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-[11px] font-bold text-rose-700 dark:text-rose-300 flex items-center justify-between';
+  } else {
+    box.className = 'px-3 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between';
+  }
 }
 
 function atualizarBotoesFiltro(filtro) {
@@ -1488,7 +1519,8 @@ function limparFormularios() {
   document.getElementById('sai_laudado').value = 'Não';
   document.getElementById('sai_garantia').value = '90';
   document.getElementById('sai_status_custo').value = 'Sem Custo';
-  document.getElementById('sai_valor').value = '0.00';
+  if (document.getElementById('sai_valor_cliente')) document.getElementById('sai_valor_cliente').value = '0.00';
+  if (document.getElementById('sai_valor_empresa')) document.getElementById('sai_valor_empresa').value = '0.00';
   document.getElementById('sai_resolucao').value = '';
   alternarCampoCusto();
   if (typeof renderizarCamposCustomizadosSecao === 'function') {
@@ -1685,7 +1717,10 @@ function renderizarFichaESaidaRegistro(d) {
   document.getElementById('sai_laudado').value = d.laudado || 'Não';
   document.getElementById('sai_garantia').value = d.garantia_dias ?? 90;
   document.getElementById('sai_status_custo').value = d.status_custo || 'Sem Custo';
-  document.getElementById('sai_valor').value = d.valor_custo || d.valor || '0.00';
+  const valCliIni = d.valor_cliente !== undefined && d.valor_cliente !== null ? d.valor_cliente : (d.valor_custo || d.valor || 0);
+  const valEmpIni = d.valor_empresa !== undefined && d.valor_empresa !== null ? d.valor_empresa : 0;
+  if (document.getElementById('sai_valor_cliente')) document.getElementById('sai_valor_cliente').value = Number(valCliIni || 0).toFixed(2);
+  if (document.getElementById('sai_valor_empresa')) document.getElementById('sai_valor_empresa').value = Number(valEmpIni || 0).toFixed(2);
   document.getElementById('sai_resolucao').value = d.resolucao || d.servico_realizado || '';
   alternarCampoCusto();
 
@@ -1749,9 +1784,18 @@ function renderizarFichaESaidaRegistro(d) {
   document.getElementById('f_tec_entrega').innerText = d.tecnico_entrega || '---';
   document.getElementById('f_data_entrega').innerText = formatarDataBR(d.data_entrega);
   document.getElementById('f_os_entrega').innerText = d.os_entrega || '---';
-  document.getElementById('f_custo').innerText = d.status_custo === 'Com Custo'
-    ? `Com Custo (R$ ${formatarMoedaBR(d.valor_custo)})`
-    : (d.status_custo || '---');
+  if (d.status_custo === 'Com Custo') {
+    const vCli = Number(d.valor_cliente !== undefined && d.valor_cliente !== null ? d.valor_cliente : (d.valor_custo || 0));
+    const vEmp = Number(d.valor_empresa || 0);
+    const lucro = vCli - vEmp;
+    document.getElementById('f_custo').innerHTML =
+      `<span class="text-emerald-700 dark:text-emerald-400">Cliente: R$ ${formatarMoedaBR(vCli)}</span>` +
+      ` <span class="text-slate-400">•</span> ` +
+      `<span class="text-amber-700 dark:text-amber-400">Empresa: R$ ${formatarMoedaBR(vEmp)}</span>` +
+      (vCli > 0 || vEmp > 0 ? `<span class="block text-[10px] ${lucro < 0 ? 'text-rose-600' : 'text-violet-600 dark:text-violet-300'}">Saldo/Lucro: R$ ${formatarMoedaBR(lucro)}</span>` : '');
+  } else {
+    document.getElementById('f_custo').innerText = d.status_custo || '---';
+  }
   document.getElementById('f_laudado').innerText = d.laudado || '---';
   document.getElementById('f_garantia').innerText = Number(d.garantia_dias) > 0
     ? `${d.garantia_dias}d${d.garantia_ate ? ` (até ${formatarDataBR(d.garantia_ate)})` : ''}`
@@ -1999,9 +2043,13 @@ async function salvarSaida() {
   }
 
   const statusCusto = document.getElementById('sai_status_custo').value;
-  const valorNumerico = statusCusto === 'Com Custo'
-    ? (Number.parseFloat(document.getElementById('sai_valor').value) || 0.0)
+  const valorCliente = statusCusto === 'Com Custo'
+    ? (Number.parseFloat(document.getElementById('sai_valor_cliente')?.value) || 0.0)
     : 0.0;
+  const valorEmpresa = statusCusto === 'Com Custo'
+    ? (Number.parseFloat(document.getElementById('sai_valor_empresa')?.value) || 0.0)
+    : 0.0;
+  const valorNumerico = valorCliente > 0 ? valorCliente : valorEmpresa;
 
   const customSaidaRes = coletarValoresCamposCustomizados(document.getElementById('camposCustomSaida'), 'saida');
   if (customSaidaRes.missingLabel) {
@@ -2018,6 +2066,8 @@ async function salvarSaida() {
     garantia_dias: Number.isFinite(garantiaVal) && garantiaVal >= 0 ? garantiaVal : 0,
     status_custo: statusCusto,
     valor_custo: valorNumerico,
+    valor_cliente: valorCliente,
+    valor_empresa: valorEmpresa,
     resolucao: document.getElementById('sai_resolucao').value.trim(),
     campos_customizados: customSaidaRes.valores
   };

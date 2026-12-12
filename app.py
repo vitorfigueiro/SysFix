@@ -238,6 +238,8 @@ def _filtrar_registro_por_permissao(
     if not usuario_tem_permissao(current_user, "ver_custos"):
         dados.pop("status_custo", None)
         dados.pop("valor_custo", None)
+        dados.pop("valor_cliente", None)
+        dados.pop("valor_empresa", None)
         dados.pop("valor", None)
         if isinstance(dados.get("orcamento"), dict):
             orc = dict(dados["orcamento"])
@@ -696,6 +698,8 @@ class SaidaSchema(BaseModel):
     os_entrega: Optional[str] = ""
     status_custo: Optional[str] = "Sem Custo"
     valor_custo: Optional[Union[float, int, str]] = 0.0
+    valor_cliente: Optional[Union[float, int, str]] = None
+    valor_empresa: Optional[Union[float, int, str]] = None
     valor: Optional[Union[float, int, str]] = None
     resolucao: Optional[str] = ""
     laudado: Optional[str] = "Não"
@@ -1209,9 +1213,16 @@ def _resolver_custo_saida(
     status_custo: Optional[str],
     valor_informado: Any,
     current_user: dict[str, Any],
-) -> tuple[str, Any]:
+    valor_cliente_informado: Any = None,
+    valor_empresa_informado: Any = None,
+) -> tuple[str, Any, Any, Any]:
     if usuario_tem_permissao(current_user, "ver_custos"):
-        return status_custo or "Sem Custo", valor_informado
+        return (
+            status_custo or "Sem Custo",
+            valor_informado,
+            valor_cliente_informado,
+            valor_empresa_informado,
+        )
 
     existente = ColetaModel.buscar_por_id(
         registro_id, tenant_id=current_user["tenant_id"]
@@ -1223,6 +1234,8 @@ def _resolver_custo_saida(
     return (
         existente.get("status_custo") or "Sem Custo",
         existente.get("valor_custo") or 0.0,
+        existente.get("valor_cliente"),
+        existente.get("valor_empresa"),
     )
 
 
@@ -1238,8 +1251,13 @@ def registrar_saida(
             if payload.valor_custo is not None
             else payload.valor
         )
-        status_custo_final, valor_final = _resolver_custo_saida(
-            registro_id, payload.status_custo, valor_informado, current_user
+        status_custo_final, valor_final, valor_cli_final, valor_emp_final = _resolver_custo_saida(
+            registro_id,
+            payload.status_custo,
+            valor_informado,
+            current_user,
+            payload.valor_cliente,
+            payload.valor_empresa,
         )
         atualizado = ColetaModel.registrar_saida(
             registro_id=registro_id,
@@ -1255,6 +1273,8 @@ def registrar_saida(
             garantia_dias=payload.garantia_dias,
             campos_customizados=payload.campos_customizados,
             config_campos_bancada=current_user["tenant"].get("config_campos_bancada"),
+            valor_cliente=valor_cli_final,
+            valor_empresa=valor_emp_final,
         )
         if not atualizado:
             raise HTTPException(
@@ -1300,11 +1320,13 @@ def atualizar_equipamento_unificado(
                 if saida_data.valor_custo is not None
                 else saida_data.valor
             )
-            status_custo_final, valor_final = _resolver_custo_saida(
+            status_custo_final, valor_final, valor_cli_final, valor_emp_final = _resolver_custo_saida(
                 registro_id,
                 saida_data.status_custo,
                 valor_informado,
                 current_user,
+                saida_data.valor_cliente,
+                saida_data.valor_empresa,
             )
             atualizado = ColetaModel.registrar_saida(
                 registro_id=registro_id,
@@ -1320,6 +1342,8 @@ def atualizar_equipamento_unificado(
                 garantia_dias=saida_data.garantia_dias,
                 campos_customizados=saida_data.campos_customizados,
                 config_campos_bancada=current_user["tenant"].get("config_campos_bancada"),
+                valor_cliente=valor_cli_final,
+                valor_empresa=valor_emp_final,
             )
             if not atualizado:
                 raise HTTPException(

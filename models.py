@@ -490,6 +490,8 @@ class ColetaModel:
         garantia_dias=None,
         campos_customizados: dict | None = None,
         config_campos_bancada: list[dict] | None = None,
+        valor_cliente=None,
+        valor_empresa=None,
     ):
         registro_id = _validar_registro_id(
             registro_id, "Nenhum registro selecionado para atualizar saída."
@@ -528,11 +530,35 @@ class ColetaModel:
         )
 
         status_custo_norm = _normalizar_status_custo(status_custo)
-        valor_custo_norm = (
-            0.0
-            if status_custo_norm == "Sem Custo"
-            else SecurityValidator.validate_cost(valor_custo)
-        )
+        if status_custo_norm == "Sem Custo":
+            valor_custo_norm = 0.0
+            valor_cliente_norm = 0.0
+            valor_empresa_norm = 0.0
+        else:
+            if valor_cliente is not None or valor_empresa is not None:
+                valor_cliente_norm = (
+                    SecurityValidator.validate_cost(valor_cliente)
+                    if valor_cliente not in (None, "")
+                    else 0.0
+                )
+                valor_empresa_norm = (
+                    SecurityValidator.validate_cost(valor_empresa)
+                    if valor_empresa not in (None, "")
+                    else 0.0
+                )
+                valor_custo_norm = (
+                    valor_cliente_norm
+                    if valor_cliente_norm > 0
+                    else (
+                        valor_empresa_norm
+                        if valor_empresa_norm > 0
+                        else SecurityValidator.validate_cost(valor_custo)
+                    )
+                )
+            else:
+                valor_custo_norm = SecurityValidator.validate_cost(valor_custo)
+                valor_cliente_norm = valor_custo_norm
+                valor_empresa_norm = 0.0
         laudado_norm = _normalizar_laudado(laudado)
 
         store = _get_active_store()
@@ -571,6 +597,8 @@ class ColetaModel:
             "os_entrega": ordem_servico,
             "status_custo": status_custo_norm,
             "valor_custo": valor_custo_norm,
+            "valor_cliente": valor_cliente_norm,
+            "valor_empresa": valor_empresa_norm,
             "resolucao": resolucao_limpa,
             "laudado": laudado_norm,
             "garantia_dias": dias_garantia,
@@ -1240,6 +1268,10 @@ class ColetaModel:
         total_entregues = 0
         custo_total_mes = 0.0
         custo_total_geral = 0.0
+        valor_cliente_mes = 0.0
+        valor_empresa_mes = 0.0
+        valor_cliente_geral = 0.0
+        valor_empresa_geral = 0.0
         qtd_com_custo = 0
         qtd_sem_custo = 0
         duracoes_reparo: list[int] = []
@@ -1316,11 +1348,18 @@ class ColetaModel:
                 evolucao_map[(dt_entrega.month, dt_entrega.year)]["entregas"] += 1
                 evolucao_map[(dt_entrega.month, dt_entrega.year)]["custo"] += custo
 
+            v_cli = float(row.get("valor_cliente") if row.get("valor_cliente") not in (None, "") else custo)
+            v_emp = float(row.get("valor_empresa") or 0.0)
+            valor_cliente_geral += v_cli
+            valor_empresa_geral += v_emp
+
             if _date_matches(row.get("data_entrega"), periodo_mes, periodo_ano) or (
                 not dt_entrega
                 and _date_matches(row.get("data_coleta"), periodo_mes, periodo_ano)
             ):
                 custo_total_mes += custo
+                valor_cliente_mes += v_cli
+                valor_empresa_mes += v_emp
 
             if finalizado:
                 total_entregues += 1
@@ -1447,6 +1486,12 @@ class ColetaModel:
                 "tempo_medio_resolucao_dias": tempo_medio,
                 "custo_total_mes": round(custo_total_mes, 2),
                 "custo_total_geral": round(custo_total_geral, 2),
+                "valor_cliente_mes": round(valor_cliente_mes, 2),
+                "valor_empresa_mes": round(valor_empresa_mes, 2),
+                "lucro_mes": round(valor_cliente_mes - valor_empresa_mes, 2),
+                "valor_cliente_geral": round(valor_cliente_geral, 2),
+                "valor_empresa_geral": round(valor_empresa_geral, 2),
+                "lucro_geral": round(valor_cliente_geral - valor_empresa_geral, 2),
                 "qtd_com_custo": qtd_com_custo,
                 "qtd_sem_custo": qtd_sem_custo,
                 "sla_dias": sla,
